@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { SLIDE_IN_MS } from './Mobile';
+import { slideInMs } from './Mobile';
 
 export function useSettled(flag: boolean) {
   const [settled, setSettled] = useState(flag);
@@ -8,7 +8,7 @@ export function useSettled(flag: boolean) {
       setSettled(false);
       return;
     }
-    const id = window.setTimeout(() => setSettled(true), SLIDE_IN_MS);
+    const id = window.setTimeout(() => setSettled(true), slideInMs());
     return () => window.clearTimeout(id);
   }, [flag]);
   return settled;
@@ -83,14 +83,10 @@ export function useJellyTabs(
     const ext = (w * (sx - 1)) / 2;
     const x = Math.min(w * (count - 1) - ext, Math.max(ext, s.x));
     g.style.transform = `translateX(${x}px) scale(${sx}, ${sy})`;
-    const tabs = nav.current?.querySelectorAll<HTMLElement>(':scope > .tab');
-    if (tabs) {
-      const peek = s.drag && w ? Math.max(0, Math.min(count - 1, Math.round(x / w))) : -1;
-      tabs.forEach((t, i) => {
-        if (i === peek) t.dataset.peek = '';
-        else delete t.dataset.peek;
-      });
-    }
+    const verticalInset = (1 - sy) * 50;
+    const radius = 'calc(var(--tabbar-height) / 2 - 1px)';
+    nav.current?.style.setProperty('--tab-highlight-clip',
+      `inset(${verticalInset}% ${w * (count - 1) - x - ext}px ${verticalInset}% ${x - ext}px round calc(${radius} * ${sx}) / calc(${radius} * ${sy}))`);
   };
   const tick = (t: number) => {
     const s = st.current;

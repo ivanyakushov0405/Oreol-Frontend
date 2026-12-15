@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 /** Torus colors drift as a whole: two gradients rotate in opposite directions and the second one fades in and out. */
 const LAYOUT = {
   desktop: {
@@ -73,30 +73,17 @@ function Layer({ th, torus, mobile }: { th: string; torus: number; mobile: boole
   }, [go]);
   const L = LAYOUT[mobile ? 'mobile' : 'desktop'];
   const r = L.ring;
-  const id = (n: string) => `bd-${th}-${n}`;
+  const prefix = `bd-${th}`;
+  const id = (n: string) => `${prefix}-${n}`;
   return (
     <div className={'bd-layer ' + th + (mobile ? ' m' : '') + (go ? '' : ' hold')}>
       <svg ref={svgRef} viewBox={L.box} preserveAspectRatio="xMidYMid slice">
         <defs>
-          {/* Radial gradients instead of a blur filter: the filter re-rendered on every repaint and the glows flashed sharp. */}
-          {(['glow-1', 'glow-2', 'glow-3'] as const).map((g) => (
-            <radialGradient key={g} id={id(g)}>
-              <stop offset="0" stopColor={`var(--${g})`} />
-              <stop offset="0.45" stopColor={`var(--${g})`} stopOpacity="0.92" />
-              <stop offset="0.7" stopColor={`var(--${g})`} stopOpacity="0.45" />
-              <stop offset="0.86" stopColor={`var(--${g})`} stopOpacity="0.12" />
-              <stop offset="1" stopColor={`var(--${g})`} stopOpacity="0" />
-            </radialGradient>
-          ))}
+          <GlowGradients prefix={prefix} />
           <filter id={id('torus')} x="-30%" y="-40%" width="160%" height="180%">
             <feGaussianBlur stdDeviation={L.torusBlur} />
           </filter>
-          <linearGradient id={id('torus-g')} x1="0" y1="0" x2="1" y2="0">
-            <stop stopColor="var(--glow-3)" />
-            <stop offset="0.5" stopColor="var(--glow-1)" />
-            <stop offset="1" stopColor="var(--glow-2)" />
-            {live && <animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="48s" repeatCount="indefinite" />}
-          </linearGradient>
+          <TorusGradient id={id('torus-g')} live={live} />
           <linearGradient id={id('torus-g2')} x1="0" y1="0" x2="1" y2="1">
             <stop stopColor="var(--glow-2)" />
             <stop offset="0.5" stopColor="var(--glow-3)" />
@@ -122,5 +109,55 @@ function Layer({ th, torus, mobile }: { th: string; torus: number; mobile: boole
         </g>
       </svg>
     </div>
+  );
+}
+
+// Radial gradients keep the soft edges stable when the glows repaint.
+function GlowGradients({ prefix }: { prefix: string }) {
+  return ['glow-1', 'glow-2', 'glow-3'].map((g) => (
+    <radialGradient key={g} id={`${prefix}-${g}`}>
+      <stop offset="0" stopColor={`var(--${g})`} />
+      <stop offset="0.45" stopColor={`var(--${g})`} stopOpacity="0.92" />
+      <stop offset="0.7" stopColor={`var(--${g})`} stopOpacity="0.45" />
+      <stop offset="0.86" stopColor={`var(--${g})`} stopOpacity="0.12" />
+      <stop offset="1" stopColor={`var(--${g})`} stopOpacity="0" />
+    </radialGradient>
+  ));
+}
+
+function TorusGradient({ id, live = false }: { id: string; live?: boolean }) {
+  return (
+    <linearGradient id={id} x1="0" y1="0" x2="1" y2="0">
+      <stop stopColor="var(--glow-3)" />
+      <stop offset="0.5" stopColor="var(--glow-1)" />
+      <stop offset="1" stopColor="var(--glow-2)" />
+      {live && <animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="48s" repeatCount="indefinite" />}
+    </linearGradient>
+  );
+}
+
+export function CallTorus() {
+  const id = useId();
+  const { rx, ry, w, hl } = LAYOUT.desktop.ring;
+  const orbit = { rx: rx * 0.9, ry: ry * 0.9 };
+  return (
+    <svg className="call-torus" viewBox="-600 -450 1200 900" width="128" height="96" aria-hidden="true">
+      <defs>
+        <TorusGradient id={id} />
+        <filter id={`${id}-glow`} x="-20%" y="-30%" width="140%" height="160%">
+          <feGaussianBlur stdDeviation="13" />
+        </filter>
+        {/* Only the far arc passes behind the avatar, whose diameter is half the SVG width. */}
+        <clipPath id={`${id}-visible`}>
+          <path clipRule="evenodd" d="M-600 -450H600V450H-600Z M-300 0A300 300 0 0 1 300 0Z" />
+        </clipPath>
+      </defs>
+      <g transform="rotate(-22)" clipPath={`url(#${id}-visible)`} fill="none">
+        <g className="call-torus-ring">
+          <ellipse {...orbit} stroke={`url(#${id})`} strokeWidth={w * 1.2} filter={`url(#${id}-glow)`} />
+          <ellipse {...orbit} stroke={`url(#${id})`} strokeWidth={hl} opacity="0.55" />
+        </g>
+      </g>
+    </svg>
   );
 }

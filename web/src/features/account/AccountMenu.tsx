@@ -1,3 +1,4 @@
+import { usernameMenuProps } from '../members/userMenu';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AppState } from '../../app/useAppState';
@@ -61,7 +62,7 @@ export function AccountMenu({
         </span>
         <div className="acct-id">
           <h3>{app.me.displayName}</h3>
-          <span>{handleOf(app.name)}</span>
+          <span {...usernameMenuProps(app.name, app.notify)}>{handleOf(app.name)}</span>
         </div>
         <div className="acct-items">
           <div className="acct-over">{t('Статус')}</div>

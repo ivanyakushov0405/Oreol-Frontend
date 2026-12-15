@@ -232,7 +232,7 @@ async def channels_layout(server_id: str, request: Request):
     if not row:
         return unauthorized()
     data = await json_body(request)
-    cats, chans = data.get("categories"), data.get("channels")
+    cats, chans, roots = data.get("categories"), data.get("channels"), data.get("rootOrder")
     if not isinstance(cats, list) or not isinstance(chans, list) or not all(isinstance(c, dict) for c in chans):
         return JSONResponse({"error": "Неверный порядок каналов"}, status_code=400)
     conn = db()
@@ -248,14 +248,25 @@ async def channels_layout(server_id: str, request: Request):
         # Someone else changed the channels meanwhile: the client reloads the list instead of overwriting it.
         if sorted(cats, key=str) != sorted(have_cats, key=str) or len(cats) != len(have_cats) or sorted(slugs) != sorted(have_chans) or len(slugs) != len(have_chans):
             return JSONResponse({"error": "Каналы изменились, обновите список"}, status_code=409)
+        assignments = [c.get("category") if type(c.get("category")) is int and c["category"] in have_cats else None for c in chans]
+        slots = {}
+        if roots is not None:
+            expected = {f"cat:{cid}" for cid in have_cats}
+            expected.update(f"ch:{slug}" for slug, cat in zip(slugs, assignments) if cat is None)
+            if (not isinstance(roots, list) or not all(isinstance(key, str) for key in roots)
+                    or len(roots) != len(expected) or set(roots) != expected):
+                return JSONResponse({"error": "Неверный порядок каналов"}, status_code=400)
+            slots = {key: pos for pos, key in enumerate(roots)}
         for pos, cid in enumerate(cats):
-            conn.execute("UPDATE categories SET position = ? WHERE id = ?", (pos, cid))
+            conn.execute("UPDATE categories SET position = ? WHERE id = ?", (slots.get(f"cat:{cid}", pos), cid))
         seen: dict = {}
-        for c, slug in zip(chans, slugs):
-            cat = c.get("category") if c.get("category") in have_cats else None
+        for cat, slug in zip(assignments, slugs):
             pos = seen.get(cat, 0)
             seen[cat] = pos + 1
-            conn.execute("UPDATE channels SET category_id = ?, position = ? WHERE server_id = ? AND slug = ?", (cat, pos, srv["id"], slug))
+            conn.execute(
+                "UPDATE channels SET category_id = ?, position = ?, root_position = ? WHERE server_id = ? AND slug = ?",
+                (cat, pos, slots.get(f"ch:{slug}"), srv["id"], slug),
+            )
         conn.commit()
         out = await channels_changed(conn, srv)
     finally:

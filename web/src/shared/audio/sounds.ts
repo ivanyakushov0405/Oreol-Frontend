@@ -4,11 +4,13 @@ import { getAudioPrefs } from './audioPrefs';
  * UI sounds are synthesized on the fly with WebAudio, no files: soft glassy tones (sine plus a quiet overtone,
  * fast attack, smooth decay).
  */
-export type SoundName = 'join' | 'leave' | 'peer-join' | 'peer-leave' | 'mic-on' | 'mic-off' | 'deafen' | 'undeafen' | 'share-on' | 'share-off' | 'message' | 'mention';
+export type SoundName = 'join' | 'leave' | 'peer-join' | 'peer-leave' | 'mic-on' | 'mic-off' | 'deafen' | 'undeafen' | 'share-on' | 'share-off' | 'message' | 'mention' | 'incoming-call';
 
 type Note = { f: number; at: number; dur: number; gain?: number };
 
 const C5 = 523.25, D5 = 587.33, E5 = 659.25, G5 = 783.99, A5 = 880, C6 = 1046.5, E4 = 329.63, A4 = 440, G4 = 392, B4 = 493.88;
+export const CALL_RING_PERIOD_MS = 3500;
+export const CALL_RING_BEATS_MS = [0, 650] as const;
 
 const SOUNDS: Record<SoundName, Note[]> = {
   join: [{ f: C5, at: 0, dur: 0.18 }, { f: E5, at: 0.09, dur: 0.2 }, { f: G5, at: 0.18, dur: 0.32 }],
@@ -23,6 +25,16 @@ const SOUNDS: Record<SoundName, Note[]> = {
   'share-off': [{ f: C6, at: 0, dur: 0.12 }, { f: G5, at: 0.07, dur: 0.12 }, { f: D5, at: 0.14, dur: 0.3 }],
   message: [{ f: G5, at: 0, dur: 0.12, gain: 0.55 }, { f: C6, at: 0.07, dur: 0.26, gain: 0.5 }],
   mention: [{ f: E5, at: 0, dur: 0.1, gain: 0.6 }, { f: G5, at: 0.06, dur: 0.12, gain: 0.6 }, { f: C6, at: 0.12, dur: 0.3, gain: 0.55 }],
+  'incoming-call': [
+    { f: C5, at: 0, dur: 0.32, gain: 0.8 },
+    { f: G5, at: 0.13, dur: 0.35, gain: 0.75 },
+    { f: A5, at: 0.26, dur: 0.48, gain: 0.7 },
+    ...[
+      { f: C5, at: 0, dur: 0.32, gain: 0.8 },
+      { f: G5, at: 0.13, dur: 0.35, gain: 0.75 },
+      { f: E5, at: 0.26, dur: 0.5, gain: 0.7 },
+    ].map((note) => ({ ...note, at: note.at + CALL_RING_BEATS_MS[1] / 1000 })),
+  ],
 };
 
 let ctx: AudioContext | null = null;
@@ -116,6 +128,7 @@ export function playSound(name: SoundName, force = false) {
       o2.stop(start + n.dur + 0.05);
     }
     window.setTimeout(() => master.disconnect(), 1500);
+    return () => master.gain.setTargetAtTime(0, ac.currentTime, 0.005);
   } catch {
     /* WebAudio unavailable */
   }

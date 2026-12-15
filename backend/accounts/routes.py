@@ -1,4 +1,5 @@
 import re
+from contextlib import closing
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -27,6 +28,7 @@ from backend.accounts.auth import (
 )
 from backend.core.database import db, join_auto_servers
 from backend.core.http import json_body
+from backend.chat.messages import delete_room_data
 from backend.chat.presence import hub
 from backend.accounts.profile_images import delete_image, remove_upload, save_image
 from backend.core.text import MAX_NAME_LEN, clean_text
@@ -279,6 +281,12 @@ async def account_delete(request: Request):
     conn.execute("DELETE FROM chat_reads WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM message_hidden WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM user_friends WHERE user_id = ? OR friend_id = ?", (row["id"], row["id"]))
+    direct_rooms = conn.execute(
+        "DELETE FROM direct_chats WHERE ? IN (first_id, second_id) RETURNING room", (row["id"],),
+    ).fetchall()
+    for direct in direct_rooms:
+        _, keys = delete_room_data(conn, direct["room"])
+        orphans.extend(keys)
     conn.execute("DELETE FROM users WHERE id = ?", (row["id"],))
     conn.commit()
     conn.close()
@@ -287,6 +295,20 @@ async def account_delete(request: Request):
     purge_s3_keys(orphans)
     await hub.broadcast_presence()
     return {"ok": True}
+
+@router.get("/api/friends")
+def friends_list(request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    with closing(db()) as conn:
+        rows = conn.execute(
+            "SELECT u.* FROM user_friends f JOIN users u ON u.id = f.friend_id "
+            "WHERE f.user_id = ? ORDER BY u.display_name COLLATE NOCASE, u.username",
+            (user["id"],),
+        ).fetchall()
+        return {"friends": [public_user(row) for row in rows]}
+
 
 @router.post("/api/friends")
 async def add_friend(request: Request):
@@ -310,6 +332,23 @@ async def add_friend(request: Request):
                 (user["id"], friend["id"]),
             ).rowcount
         return {"added": bool(added)}
+    finally:
+        conn.close()
+
+
+@router.delete("/api/friends/{username}")
+def remove_friend(username: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    conn = db()
+    try:
+        with conn:
+            removed = conn.execute(
+                "DELETE FROM user_friends WHERE user_id = ? AND friend_id = (SELECT id FROM users WHERE username = ?)",
+                (user["id"], username),
+            ).rowcount
+        return {"removed": bool(removed)}
     finally:
         conn.close()
 

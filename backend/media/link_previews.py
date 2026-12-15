@@ -34,6 +34,7 @@ LINK_CACHE_SEC = 3600
 LINK_FAIL_CACHE_SEC = 120
 LINK_CACHE_MAX = 500
 _link_cache: dict[str, tuple[float, dict | None]] = {}
+_link_pending: dict[str, asyncio.Task] = {}
 
 
 def public_url(url: str) -> bool:
@@ -247,7 +248,7 @@ def fetch_link_preview(url: str) -> dict | None:
             got = 0
             # stop as soon as <head> is over instead of downloading the whole page
             while got < LINK_MAX_BYTES and not p.done:
-                chunk = r.read(64 * 1024)
+                chunk = r.read1(min(16 * 1024, LINK_MAX_BYTES - got))
                 if not chunk:
                     break
                 got += len(chunk)
@@ -335,7 +336,15 @@ async def link_preview(url: str, request: Request):
     if not current_user(request):
         return unauthorized()
     url = url.strip()[:2048]
-    data = await asyncio.to_thread(link_preview_cached, url)
+    if url not in _link_pending:
+        async def load():
+            try:
+                return await asyncio.to_thread(link_preview_cached, url)
+            finally:
+                _link_pending.pop(url, None)
+
+        _link_pending[url] = asyncio.create_task(load())
+    data = await asyncio.shield(_link_pending[url])
     if not data:
         return JSONResponse({"error": "Нет предпросмотра"}, status_code=404)
     return data

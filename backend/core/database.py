@@ -14,6 +14,7 @@ def init_db():
             timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
         )
     ''')
+    c.execute("CREATE INDEX IF NOT EXISTS messages_room_id ON messages (room, id)")
     conn.commit()
     conn.close()
 
@@ -122,6 +123,21 @@ def init_auth_db():
             token TEXT PRIMARY KEY,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS direct_chats (
+            room TEXT PRIMARY KEY,
+            first_id INTEGER NOT NULL REFERENCES users(id),
+            second_id INTEGER NOT NULL REFERENCES users(id),
+            UNIQUE (first_id, second_id),
+            CHECK (first_id < second_id)
+        );
+        CREATE INDEX IF NOT EXISTS direct_chats_second ON direct_chats(second_id);
+        CREATE TABLE IF NOT EXISTS direct_list_settings (
+            room TEXT NOT NULL REFERENCES direct_chats(room) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            hidden_through INTEGER,
+            PRIMARY KEY (room, user_id)
         );
         CREATE TABLE IF NOT EXISTS user_friends (
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -248,6 +264,8 @@ def init_servers_db():
         conn.execute("ALTER TABLE channels ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
     if "category_id" not in ch_cols:
         conn.execute("ALTER TABLE channels ADD COLUMN category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL")
+    if "root_position" not in ch_cols:
+        conn.execute("ALTER TABLE channels ADD COLUMN root_position INTEGER")
     if "base" not in ch_cols:
         # The server's main text or voice channel: always there, can be renamed and moved but not deleted.
         conn.execute("ALTER TABLE channels ADD COLUMN base INTEGER NOT NULL DEFAULT 0")
@@ -290,6 +308,18 @@ def member_channel(conn, user_id: int, room: str):
         "SELECT c.* FROM channels c JOIN server_members m ON m.server_id = c.server_id WHERE c.room = ? AND m.user_id = ?",
         (room, user_id),
     ).fetchone()
+
+
+def member_direct_chat(conn, user_id: int, room: str):
+    return conn.execute(
+        "SELECT d.* FROM direct_chats d JOIN users a ON a.id = d.first_id "
+        "JOIN users b ON b.id = d.second_id WHERE d.room = ? AND ? IN (d.first_id, d.second_id)",
+        (room, user_id),
+    ).fetchone()
+
+
+def member_chat(conn, user_id: int, room: str):
+    return member_direct_chat(conn, user_id, room) if room.startswith("dm-") else member_channel(conn, user_id, room)
 
 
 def member_voice(conn, user_id: int, server_id: str, room: str | None):

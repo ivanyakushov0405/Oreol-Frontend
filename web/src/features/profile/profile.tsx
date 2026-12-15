@@ -1,3 +1,4 @@
+import { useDirectChats } from '../chat/DirectChats';
 import { presenceLine } from '../account/status';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -5,11 +6,11 @@ import { paths } from '../../app/router';
 import type { AppState } from '../../app/useAppState';
 import { api, useUser, type Member } from '../../shared/api';
 import { Icon, type IconName } from '../../shared/icons';
-import { handleOf, nameColor, serverBackground, type Server } from '../../shared/model';
+import { handleOf, nameColor, serverBackground, SERVER_NICKNAME_CHANGED, type Server, type ServerNicknameChange } from '../../shared/model';
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { MENTION_EVENT } from '../chat/mentions';
 import { ZoomAvatar } from '../chat/Photos';
-import { openUserMenu } from '../members/userMenu';
+import { openUserMenu, usernameMenuProps } from '../members/userMenu';
 
 import { dateFormat, t } from '../../shared/i18n';
 
@@ -27,9 +28,11 @@ export const setProfileOpener = (f: ((name: string) => void) | null) => {
   opener = f;
 };
 let fromChat = false;
+let fromDirect = false;
 export const profileFromChat = () => fromChat;
-export const openProfile = (name: string, opts?: { inChat?: boolean }) => {
+export const openProfile = (name: string, opts?: { inChat?: boolean; direct?: boolean }) => {
   fromChat = !!opts?.inChat;
+  fromDirect = !!opts?.direct;
   if (opener) opener(name);
   else set(name);
 };
@@ -48,6 +51,9 @@ export function ProfileHost({ app }: { app: AppState }) {
 }
 
 const membersCache = new Map<string, { at: number; list: Promise<Member[]> }>();
+window.addEventListener(SERVER_NICKNAME_CHANGED, (event) => {
+  membersCache.delete((event as CustomEvent<ServerNicknameChange>).detail.serverId);
+});
 function serverMembers(id: string) {
   const hit = membersCache.get(id);
   if (hit && Date.now() - hit.at < 30_000) return hit.list;
@@ -56,9 +62,17 @@ function serverMembers(id: string) {
   membersCache.set(id, { at: Date.now(), list });
   return list;
 }
-type Shared = { server: Server };
+type Shared = { server: Server; nickname: string };
 function useSharedServers(servers: Server[], name: string) {
   const [list, setList] = useState<Shared[] | null>(null);
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    const changed = (event: Event) => {
+      if ((event as CustomEvent<ServerNicknameChange>).detail.username === name) refresh((n) => n + 1);
+    };
+    window.addEventListener(SERVER_NICKNAME_CHANGED, changed);
+    return () => window.removeEventListener(SERVER_NICKNAME_CHANGED, changed);
+  }, [name]);
   useEffect(() => {
     let off = false;
     Promise.all(
@@ -66,7 +80,7 @@ function useSharedServers(servers: Server[], name: string) {
         serverMembers(server.id)
           .then((ms) => {
             const m = ms.find((x) => x.username === name);
-            return m ? { server } : null;
+            return m ? { server, nickname: m.serverNickname ?? '' } : null;
           })
           .catch(() => null),
       ),
@@ -74,7 +88,7 @@ function useSharedServers(servers: Server[], name: string) {
     return () => {
       off = true;
     };
-  }, [servers, name]);
+  }, [servers, name, revision]);
   return list;
 }
 
@@ -86,8 +100,8 @@ function goServer(server: Server) {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor }: {
-  app: AppState; name: string; onClose: () => void; sheetSince?: string; nicknameEditor?: React.ReactNode;
+export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor, chatActions, notificationAction, direct = fromDirect, callDisabled = false, hideActions }: {
+  app: AppState; name: string; onClose?: () => void; direct?: boolean; chatActions?: React.ReactNode; notificationAction?: React.ReactNode; sheetSince?: string; nicknameEditor?: React.ReactNode; callDisabled?: boolean; hideActions?: boolean;
 }) {
   const profile = useUser(name);
   const me = name === app.name;
@@ -96,7 +110,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor 
   const voiceAt = app.voiceWhere(name);
   const activity = voiceAt ? t('В голосовом · {0}', { 0: voiceAt.name }) : presenceLine(status, app.lastSeenOf(name));
   const created = fmt(profile?.createdAt);
-  const later = (what: string) => () => app.notify(t('{0} скоро будут', { 0: what }));
+  const { open: openDirect, startCall, call } = useDirectChats();
   const shared = useSharedServers(app.servers, name);
   const [sharedOpen, setSharedOpen] = useState(false);
   const sheet = sheetSince !== undefined;
@@ -117,15 +131,15 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor 
     return () => observer.disconnect();
   }, [sheet]);
   const open = (server: Server) => {
-    onClose();
+    onClose?.();
     goServer(server);
   };
   const actionContent = (icon: IconName, label: string, size = 24) => {
-    const content = <><Icon name={icon} size={size} />{label}</>;
+    const content = <><Icon name={icon} size={size} /><span className="profile-action-label">{label}</span></>;
     return sheet ? <span className="pm-sheet-action-content">{content}</span> : content;
   };
   return (
-    <div className={'pm-body' + (sheet ? ' pm-sheet-body' : '')} ref={bodyRef}>
+    <div className={'pm-body' + (direct ? ' pm-direct' : '') + (sheet ? ' pm-sheet-body' : '')} ref={bodyRef}>
       <ZoomAvatar className="pm-avatar" url={profile?.avatar}>
         <Avatar name={name} size={96} />
       </ZoomAvatar>
@@ -138,7 +152,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor 
             </> : <h2 style={{ color: nameColor(name) }}>{display}</h2>}
           </div>
           <div className="pm-sheet-swap">
-            <span className="mc-handle pm-sheet-compact">{display} · {handleOf(name)}</span>
+            <span className="mc-handle pm-sheet-compact">{display} · <span {...usernameMenuProps(name, app.notify)}>{handleOf(name)}</span></span>
             <span className="mc-activity pm-sheet-presence">
               <i className={`pm-sheet-dot status-${status}`} aria-hidden="true" />
               <span className="pm-sheet-expanded">{activity}</span>
@@ -152,13 +166,13 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor 
           {activity}
         </span>
       </div>}
-      <div className={'pm-actions' + (sheet ? ' pm-sheet-actions' : '')}>
+      {!hideActions && <div className={'pm-actions' + (sheet ? ' pm-sheet-actions' : '')}>
         {me ? (
           <button
             type="button"
             className="mc-btn primary"
             onClick={() => {
-              onClose();
+              onClose?.();
               window.dispatchEvent(new Event(EDIT_PROFILE_EVENT));
             }}
           >
@@ -166,25 +180,27 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor 
           </button>
         ) : (
           <>
-            <button type="button" className="mc-btn primary" onClick={later(t('Личные сообщения'))}>
+            {!direct && <button type="button" className="mc-btn primary" onClick={() => { onClose?.(); void openDirect(name).catch((err: Error) => app.notify(err.message, 'error')); }}>
               {actionContent('chats', t('Написать'))}
-            </button>
-            <button type="button" className="mc-btn" onClick={later(t('Личные звонки'))}>
+            </button>}
+            {call?.peer !== name && <button type="button" className={direct ? 'mc-btn primary' : 'mc-btn'} disabled={callDisabled}
+              onClick={callDisabled ? undefined : () => { onClose?.(); void startCall(name); }}>
               {actionContent('phone', t('Позвонить'))}
-            </button>
-            <button
+            </button>}
+            {notificationAction}
+            {chatActions ?? <button
               type="button"
               className="mc-btn"
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect();
-                openUserMenu(name, r.left, r.bottom + 6, true, profileFromChat());
+                openUserMenu(name, r.left, r.bottom + 6, true, profileFromChat(), direct);
               }}
             >
               {actionContent('more', t('Ещё'))}
-            </button>
+            </button>}
           </>
         )}
-      </div>
+      </div>}
 
       <div className={'mc-info' + (sheet ? ' pm-sheet-info' : '')}>
         <div className={sheet ? 'pm-sheet-info-window' : undefined}>
@@ -203,7 +219,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor 
         <div className={sheet ? 'pm-sheet-info-content pm-sheet-expanded' : undefined} ref={fullInfo}>
         <section>
           <div className="mc-over">{t('Имя пользователя')}</div>
-          <div className="mc-value">{handleOf(name)}</div>
+          <div className="mc-value"><span {...usernameMenuProps(name, app.notify)}>{handleOf(name)}</span></div>
         </section>
         {profile?.bio && (
           <section>
@@ -255,7 +271,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor 
           </button>
           <div className="pm-shared-list">
             <div>
-              {shared?.map(({ server }) => (
+              {shared?.map(({ server, nickname }) => (
                 <div key={server.id} className="pm-server">
                   <button
                     type="button"
@@ -271,7 +287,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor 
                     <button type="button" className="pm-server-name" tabIndex={sharedOpen ? 0 : -1} onClick={() => open(server)}>
                       {server.name}
                     </button>
-                    <span className="pm-server-nick">{display}</span>
+                    <span className="pm-server-nick">{nickname || display}</span>
                   </div>
                 </div>
               ))}

@@ -43,7 +43,12 @@ def server_json(conn, srv) -> dict:
     categories = conn.execute(
         "SELECT id, name, base FROM categories WHERE server_id = ? ORDER BY position, id", (srv["id"],)
     ).fetchall()
-    # Channels outside categories come first, then each category's in its order.
+    roots = conn.execute(
+        "SELECT 'cat:' || id AS key, position AS slot, position AS fallback, id FROM categories WHERE server_id = ? "
+        "UNION ALL SELECT 'ch:' || slug, root_position, position, id FROM channels "
+        "WHERE server_id = ? AND category_id IS NULL ORDER BY slot, fallback, id",
+        (srv["id"], srv["id"]),
+    ).fetchall()
     channels = conn.execute(
         "SELECT c.slug, c.name, c.kind, c.room, c.category_id, c.base FROM channels c "
         "LEFT JOIN categories g ON g.id = c.category_id WHERE c.server_id = ? "
@@ -56,6 +61,7 @@ def server_json(conn, srv) -> dict:
         "ownerId": srv["owner_id"],
         "categories": [{"id": g["id"], "name": g["name"], "base": g["base"]} for g in categories],
         "channels": [channel_json(c) for c in channels],
+        "rootOrder": [r["key"] for r in roots],
     }
 
 

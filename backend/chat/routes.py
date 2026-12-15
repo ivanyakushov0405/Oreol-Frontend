@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from backend.media.attachments import MAX_PHOTOS, att_json, drop_attachments, purge_s3_keys
 from backend.accounts.auth import SESSION_COOKIE, current_user, same_origin, unauthorized, user_by_token
-from backend.core.database import db, member_channel
+from backend.core.database import db, member_chat
 from backend.servers.invites import INVITE_TOKEN_RE
 from backend.chat.messages import (
     JOIN_FLOOR_SQL,
@@ -75,7 +75,7 @@ async def api_ws(websocket: WebSocket, room: str):
     row = user_by_token(token if isinstance(token, str) else None)
     user = row["username"] if row else ""
     conn = db()
-    channel = member_channel(conn, row["id"], room) if row else None
+    channel = member_chat(conn, row["id"], room) if row else None
     conn.close()
     if not channel:
         await websocket.close(code=4400)
@@ -125,6 +125,8 @@ async def api_ws(websocket: WebSocket, room: str):
                     conn.commit()
                     conn.close()
                     await hub.send(room, {"type": "update", "message": get_message(found[0]["id"])[1]})
+                    if room.startswith("dm-"):
+                        await hub.nudge_unread(room)
             elif kind == "react":
                 emoji = str(data.get("emoji", ""))
                 found = get_message(as_ids(data.get("id"))[0]) if as_ids(data.get("id")) else None
@@ -193,10 +195,12 @@ async def api_ws(websocket: WebSocket, room: str):
                     if own:
                         await hub.send_user(room, user, {"type": "deleted", "ids": own})
                 conn.close()
+                if rows and room.startswith("dm-"):
+                    await hub.nudge_unread(room)
             elif kind == "forward":
                 target = str(data.get("to", ""))
                 conn = db()
-                allowed = member_channel(conn, uid, target)
+                allowed = member_chat(conn, uid, target)
                 conn.close()
                 ids = as_ids(data.get("ids"))
                 if allowed and ids:
@@ -219,7 +223,10 @@ async def api_ws(websocket: WebSocket, room: str):
                         )
                         if msg:
                             await hub.send(target, {"type": "message", "message": msg})
-                    await hub.nudge_unread(target)
+                            if target.startswith("dm-"):
+                                await hub.nudge_unread(target, msg)
+                    if not target.startswith("dm-"):
+                        await hub.nudge_unread(target)
                     await websocket.send_json({"type": "forwarded", "to": target, "count": len(rows)})
             elif kind == "read":
                 ids = as_ids(data.get("id"))
@@ -230,10 +237,15 @@ async def api_ws(websocket: WebSocket, room: str):
                     last = min(ids[0], top)
                     if last and mark_read(uid, room, last):
                         await hub.send(room, {"type": "read", "user": user, "id": last})
+                        if room.startswith("dm-"):
+                            await hub.nudge_unread(room)
             elif kind == "hidden":
                 await hub.set_hidden(websocket, user, bool(data.get("on")))
             elif kind == "typing":
-                await hub.send(room, {"type": "typing", "user": user}, skip=websocket)
+                event = {"type": "typing", "user": user}
+                await hub.send(room, event, skip=websocket)
+                if room.startswith("dm-"):
+                    await hub.send_direct(room, event, skip_user=uid)
             elif kind == "ping":
                 await websocket.send_json({"type": "pong"})
             elif kind == "voice":
@@ -298,7 +310,7 @@ async def chat_history(room: str, request: Request, before: int, limit: int = 10
     if not row:
         return unauthorized()
     conn = db()
-    ok = member_channel(conn, row["id"], room)
+    ok = member_chat(conn, row["id"], room)
     conn.close()
     if not ok:
         return JSONResponse({"error": "Нет доступа к этому чату"}, status_code=403)
@@ -321,7 +333,7 @@ def chat_access(request: Request, room: str):
     if not row:
         return None, unauthorized()
     conn = db()
-    ok = member_channel(conn, row["id"], room)
+    ok = member_chat(conn, row["id"], room)
     conn.close()
     if not ok:
         return None, JSONResponse({"error": "Нет доступа к этому чату"}, status_code=403)
@@ -418,15 +430,18 @@ async def chat_read(room: str, request: Request):
     except Exception:
         data = None
     ids = as_ids(data.get("id")) if isinstance(data, dict) else []
-    if not ids:
+    read_all = isinstance(data, dict) and data.get("all") is True
+    if not ids and not read_all:
         return JSONResponse({"error": "Нет сообщения"}, status_code=400)
     conn = chat_conn()
     top = conn.execute("SELECT MAX(id) FROM messages WHERE room = ?", (room,)).fetchone()[0] or 0
     conn.close()
-    last = min(ids[0], top)
+    last = top if read_all else min(ids[0], top)
     changed = bool(last) and mark_read(row["id"], room, last)
     if changed:
         await hub.send(room, {"type": "read", "user": row["username"], "id": last})
+        if room.startswith("dm-"):
+            await hub.nudge_unread(room)
     # changed tells the client its socket lost the mark, so it should reconnect
     return {"ok": True, "changed": changed}
 
@@ -440,7 +455,7 @@ async def message_reads(room: str, msg_id: int, request: Request):
     if not row:
         return unauthorized()
     conn = db()
-    ok = member_channel(conn, row["id"], room)
+    ok = member_chat(conn, row["id"], room)
     conn.close()
     if not ok:
         return JSONResponse({"error": "Нет доступа к этому чату"}, status_code=403)

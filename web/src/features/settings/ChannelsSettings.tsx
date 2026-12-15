@@ -12,27 +12,25 @@ import { CreateChannelDialog, DeleteChannelDialog, RenameChannelDialog } from '.
 type Item = { type: 'cat'; cat: Category } | { type: 'ch'; ch: Channel };
 const keyOf = (it: Item) => (it.type === 'cat' ? `cat:${it.cat.id}` : `ch:${it.ch.room}`);
 
-/** The settings list top to bottom: channels outside categories, then each category and its channels. */
+const categoryOf = (item?: Item) => item?.type === 'cat' ? item.cat.id : item?.ch.category ?? null;
+const isRoot = (item: Item) => item.type === 'cat' || item.ch.category == null;
+const rootKey = (item: Item) => item.type === 'cat' ? `cat:${item.cat.id}` : `ch:${item.ch.id}`;
+
 function itemsOf(server: Server): Item[] {
-  const { loose, groups } = channelGroups(server);
-  return [
-    ...loose.map((ch): Item => ({ type: 'ch', ch })),
-    ...groups.flatMap(({ cat, channels }): Item[] => [{ type: 'cat', cat }, ...channels.map((ch): Item => ({ type: 'ch', ch }))]),
-  ];
+  return channelGroups(server).flatMap(({ cat, channels }): Item[] => [
+    ...(cat ? [{ type: 'cat' as const, cat }] : []),
+    ...channels.map((ch): Item => ({ type: 'ch', ch })),
+  ]);
 }
 
-/** The server as a reordered list says: categories in order, each channel under the category above it. */
 function serverFrom(server: Server, items: Item[]): Server {
-  let cat: number | null = null;
   const channels: Channel[] = [];
   const categories: Category[] = [];
-  for (const it of items) {
-    if (it.type === 'cat') {
-      cat = it.cat.id;
-      categories.push(it.cat);
-    } else channels.push({ ...it.ch, category: cat });
+  for (const item of items) {
+    if (item.type === 'cat') categories.push(item.cat);
+    else channels.push(item.ch);
   }
-  return { ...server, categories, channels };
+  return { ...server, categories, channels, rootOrder: items.filter(isRoot).map(rootKey) };
 }
 
 const HOLD_MS = 260;
@@ -61,6 +59,8 @@ function drawCategoryLines(layer: HTMLDivElement, items: Item[], bottoms: number
       lines.push(line);
       top = bottoms[i];
       line.style.top = `${top}px`;
+    } else if (item.ch.category == null) {
+      line = undefined;
     } else if (line) {
       line.style.height = `${bottoms[i] - top + 5}px`;
     }
@@ -105,13 +105,20 @@ function useHoldDrag(items: Item[], onDrop: (next: Item[]) => void) {
     const x0 = e.clientX;
     const y0 = e.clientY;
     const handle = e.currentTarget;
+    let x = x0;
     let y = y0;
     let grabY = y0;
     let started = false;
     let target = -1;
     const item = items[index];
-    const blockEnd = item.type === 'cat' ? index + 1 + items.slice(index + 1).findIndex((it) => it.type === 'cat') : index + 1;
-    const end = item.type === 'cat' && blockEnd === index ? items.length : blockEnd;
+    let end = index + 1;
+    if (item.type === 'cat') {
+      while (end < items.length && !isRoot(items[end])) end++;
+    }
+    let dropCategory = item.type === 'ch' ? item.ch.category ?? null : null;
+    const atSlot = (slot: number) => slot > index ? slot - (end - index) : slot;
+    const remaining = [...items.slice(0, index), ...items.slice(end)];
+    const landed = () => item.type === 'ch' ? { ...item, ch: { ...item.ch, category: dropCategory } } : item;
     let rows: HTMLElement[] = [];
     let rects: DOMRect[] = [];
     let listTop = 0;
@@ -129,24 +136,29 @@ function useHoldDrag(items: Item[], onDrop: (next: Item[]) => void) {
       const slots: { at: number; y: number }[] = [];
       for (let i = 0; i <= items.length; i++) {
         if (i > index && i < end) continue;
-        if (item.type === 'cat' && i < items.length && items[i].type !== 'cat') continue;
+        if (item.type === 'cat' && remaining[atSlot(i)] && !isRoot(remaining[atSlot(i)])) continue;
         const yy = i === items.length ? rects[items.length - 1].bottom + 4 : rects[i].top - 4;
         slots.push({ at: i, y: yy });
       }
       let best = slots[0];
       for (const s of slots) if (Math.abs(s.y - y) < Math.abs(best.y - y)) best = s;
-      if (target === best.at) {
+      const at = atSlot(best.at);
+      const next = remaining[at];
+      const previous = remaining[at - 1];
+      const category = next && !isRoot(next) ? categoryOf(next) :
+        x - x0 > 12 || (item.type === 'ch' && item.ch.category != null && x - x0 >= -12 && at === index)
+          ? categoryOf(previous) : null;
+      if (target === best.at && (item.type === 'cat' || dropCategory === category)) {
         if (carriedLine) carriedLine.style.transform = `translateY(${movingShift}px)`;
         return;
       }
       target = best.at;
       if (item.type === 'ch') {
-        const nested = items.slice(0, target).some((entry) => entry.type === 'cat');
-        rows[index].dataset.dropIndent = nested ? 'nested' : 'flat';
+        dropCategory = category;
+        rows[index].dataset.dropIndent = category == null ? 'flat' : 'nested';
       }
       // The landing spot is shown by the other rows parting by the carried block's height, margin included.
       const count = end - index;
-      const at = target > index ? target - count : target;
       const last = rows[end - 1];
       const span = rects[end - 1].bottom - rects[index].top + (parseFloat(getComputedStyle(last).marginBottom) || 0);
       const gapTop = at <= index ? rects[at].top : (rects[target]?.top ??
@@ -167,7 +179,7 @@ function useHoldDrag(items: Item[], onDrop: (next: Item[]) => void) {
         bottoms[j] += shift;
       });
       if (linesRef.current) {
-        carriedLine = drawCategoryLines(linesRef.current, order.map((j) => items[j]), order.map((j) => bottoms[j]), item);
+        carriedLine = drawCategoryLines(linesRef.current, order.map((j) => j === index ? landed() : items[j]), order.map((j) => bottoms[j]), item);
         if (carriedLine) carriedLine.style.transform = `translateY(${movingShift}px)`;
       }
     };
@@ -212,6 +224,7 @@ function useHoldDrag(items: Item[], onDrop: (next: Item[]) => void) {
     const timer = mouse ? 0 : window.setTimeout(start, HOLD_MS);
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return;
+      x = ev.clientX;
       y = ev.clientY;
       if (!started) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) <= SLOP) return;
@@ -229,7 +242,8 @@ function useHoldDrag(items: Item[], onDrop: (next: Item[]) => void) {
       document.removeEventListener('pointerup', up);
       document.removeEventListener('pointercancel', cancel);
       document.removeEventListener('touchmove', trackTouch, true);
-      const commit = drop && started && target >= 0 && target !== index && target !== end;
+      const categoryChanged = item.type === 'ch' && (item.ch.category ?? null) !== dropCategory;
+      const commit = drop && started && target >= 0 && (atSlot(target) !== index || categoryChanged);
       const positions = commit ? rows.map((row) => row.getBoundingClientRect()) : [];
       // Drop the parting transition before the rows return, otherwise they would slide back under the new order.
       listRef.current?.classList.remove('is-dragging');
@@ -245,12 +259,11 @@ function useHoldDrag(items: Item[], onDrop: (next: Item[]) => void) {
         setDragKey(null);
         return;
       }
-      const moving = items.slice(index, end);
-      const rest = [...items.slice(0, index), ...items.slice(end)];
-      const at = target > index ? target - (end - index) : target;
+      const moving = [landed(), ...items.slice(index + 1, end)];
+      const at = atSlot(target);
       flushSync(() => {
         setDragKey(null);
-        onDrop([...rest.slice(0, at), ...moving, ...rest.slice(at)]);
+        onDrop([...remaining.slice(0, at), ...moving, ...remaining.slice(at)]);
       });
       const settled = rows.map((row) => row.getBoundingClientRect());
       rows.forEach((row, i) => {
@@ -368,7 +381,7 @@ export function ChannelsSettings({ app }: { app: AppState }) {
     try {
       const r = await api<{ server: Server }>(`/api/servers/${encodeURIComponent(server.id)}/layout`, {
         method: 'PUT',
-        body: { categories: local.categories.map((g) => g.id), channels: local.channels.map((c) => ({ id: c.id, category: c.category ?? null })) },
+        body: { rootOrder: local.rootOrder, categories: local.categories.map((g) => g.id), channels: local.channels.map((c) => ({ id: c.id, category: c.category ?? null })) },
       });
       window.dispatchEvent(new CustomEvent<Server>(SERVER_UPDATED, { detail: r.server }));
     } catch (err) {

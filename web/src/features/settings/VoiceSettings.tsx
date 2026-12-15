@@ -435,6 +435,7 @@ const SOUND_LIST = [
   ['deafen', 'Звук выкл.'],
   ['share-on', 'Демонстрация'],
   ['share-off', 'Конец демонстрации'],
+  ['incoming-call', 'Входящий звонок'],
 ] as const;
 
 export function SoundSettings() {

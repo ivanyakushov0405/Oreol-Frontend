@@ -6,6 +6,7 @@ export function bindKeyboardViewport() {
   const touch = matchMedia('(pointer: coarse)');
   const root = document.documentElement;
   let frame = 0;
+  let keyboardDialog: Element | null = null;
 
   const update = () => {
     frame = 0;
@@ -17,6 +18,8 @@ export function bindKeyboardViewport() {
     if (!keyboard) {
       if (!root.hasAttribute('data-keyboard')) return;
       delete root.dataset.keyboard;
+      delete root.dataset.keyboardDialog;
+      keyboardDialog = null;
       root.style.removeProperty('--keyboard-height');
       root.style.removeProperty('--keyboard-top');
       return;
@@ -25,16 +28,16 @@ export function bindKeyboardViewport() {
     root.style.setProperty('--keyboard-height', `${viewport.height}px`);
     root.style.setProperty('--keyboard-top', `${viewport.offsetTop}px`);
     root.dataset.keyboard = '';
+    if (editing) keyboardDialog = field.closest('.dialog');
+    root.toggleAttribute('data-keyboard-dialog', keyboardDialog?.isConnected ?? false);
     if (!editing) return;
 
-    const dialog = field.closest('.dialog');
-    const actions = dialog?.querySelector('.dialog-actions');
     for (let parent = field.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       if (parent.scrollHeight <= parent.clientHeight || !/auto|scroll/.test(getComputedStyle(parent).overflowY)) continue;
       const bounds = parent.getBoundingClientRect();
       const rect = field.getBoundingClientRect();
       const top = Math.max(viewport.offsetTop, bounds.top) + 8;
-      const bottom = Math.min(viewport.offsetTop + viewport.height, bounds.bottom, actions?.getBoundingClientRect().top ?? Infinity) - 8;
+      const bottom = Math.min(viewport.offsetTop + viewport.height, bounds.bottom) - 8;
       if (bottom <= top) continue;
       if (rect.top < top) parent.scrollTop += rect.top - top;
       else if (rect.bottom > bottom) parent.scrollTop += Math.min(rect.top - top, rect.bottom - bottom);

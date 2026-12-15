@@ -20,7 +20,7 @@ export function VoiceUserRow({ p, anim, onOpen }: { p: VoicePeer; anim?: Anim; o
       <Avatar name={p.identity} size={28} speaking={p.speaking} />
       <span className={'name' + (p.speaking ? ' speaking' : '')}>
         {p.mobile && <Icon name="smartphone" size={14} className="dev-phone" />}
-        <DisplayName name={p.identity} />
+        <span><DisplayName name={p.identity} /></span>
       </span>
       <span className="flags">
         <PeerFlags p={p} order="row" />

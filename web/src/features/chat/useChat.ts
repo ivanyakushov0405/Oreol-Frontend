@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, putUser, type PublicUser } from '../../shared/api';
 import { voiceNow } from '../voice/voiceNow';
-import { firstPhotoUrl, previewText, SERVER_DELETED, SERVER_NICKNAME_CHANGED, SERVER_UPDATED, type ChatMessage, type Server, type ServerNicknameChange, type Status } from '../../shared/model';
+import { callMessageStage, firstPhotoUrl, isCallMessage, previewText, SERVER_DELETED, SERVER_NICKNAME_CHANGED, SERVER_UPDATED, type ChatMessage, type Server, type ServerNicknameChange, type Status } from '../../shared/model';
 
 type ServerEvent =
   | { type: 'unread'; room?: string; message?: ChatMessage | null }
@@ -29,7 +29,7 @@ export const VOICE_LOCAL = 'oreol:voice-local';
 export const VOICE_CHANGED = 'oreol:voice';
 let voiceSentAt = 0;
 
-const TYPING_TTL = 3500;
+export const TYPING_TTL = 3500;
 const PAGE = 100;
 
 const MSG_OUT_MS = 450;
@@ -38,41 +38,48 @@ const NONE: ChatMessage[] = [];
 const NO_READS: Record<string, number> = {};
 const chatCache = new Map<string, { messages: ChatMessage[]; pinned: ChatMessage[]; reads: Record<string, number>; more: boolean }>();
 
+export function forgetDirectHistory(user: string, room: string) {
+  chatCache.delete(JSON.stringify([user, room]));
+}
+
 /** Fired when a message lands in another chat of one of my servers: the rail refreshes its badges. */
 export const UNREAD_CHANGED = 'oreol:unread';
+export const DIRECT_CHAT_CHANGED = 'oreol:direct-chat-changed';
 /** Every live message of any of my chats, from whichever socket got it first (alerts dedupe by id). */
 export const NEW_MESSAGE = 'oreol:new-message';
-export type NewMessage = { room: string; message: ChatMessage };
-const announce = (room: string, message: ChatMessage) =>
-  window.dispatchEvent(new CustomEvent<NewMessage>(NEW_MESSAGE, { detail: { room, message } }));
+export type NewMessage = { room: string; message: ChatMessage; update?: boolean };
+const announce = (room: string, message: ChatMessage, update = false) =>
+  window.dispatchEvent(new CustomEvent<NewMessage>(NEW_MESSAGE, { detail: { room, message, update } }));
 
 /** On a phone the app in the background means the user left: they show offline (desktop tabs stay online). */
 const phone = () => matchMedia('(pointer: coarse)').matches;
 const away = () => phone() && document.visibilityState === 'hidden' && !voiceNow.on;
 
 export function useChat(room: string | null, user: string) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const cacheKey = JSON.stringify([user, room]);
+  const cached = room ? chatCache.get(cacheKey) : undefined;
+  const [messages, setMessages] = useState<ChatMessage[]>(cached?.messages ?? NONE);
   /** Room the state above belongs to: it is reset in an effect, after a render that already has the new room. */
   const [stateRoom, setStateRoom] = useState(room);
-  const [pinned, setPinned] = useState<ChatMessage[]>([]);
+  const [pinned, setPinned] = useState<ChatMessage[]>(cached?.pinned ?? NONE);
   const [view, setView] = useState<'all' | 'pinned'>('all');
   /** Request for ChatBody to scroll to a message, set by reveal(). */
   const [jumpReq, setJumpReq] = useState<{ id: number; n: number } | null>(null);
   const [statuses, setStatuses] = useState<Record<string, Status>>({});
   const [typing, setTyping] = useState<Record<string, number>>({});
   const [connected, setConnected] = useState(false);
-  const [reads, setReads] = useState<Record<string, number>>({});
+  const [reads, setReads] = useState<Record<string, number>>(cached?.reads ?? NO_READS);
   /** My read mark as sent, before the server echoes it: badges drop as soon as a message is seen. */
   const [sentRead, setSentRead] = useState(0);
   const readSent = useRef(0);
   /** Newcomer to the chat (never marked anything read): history before they joined does not count as unread. */
   const [floor, setFloor] = useState(0);
-  const [loaded, setLoaded] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<string | null>(cached ? room : null);
   /** Room whose history came from the socket: until then the messages may be a stale cache. */
   const [synced, setSynced] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const lastTypingSent = useRef(0);
-  const [hasMore, setHasMore] = useState(false);
+  const [hasMore, setHasMore] = useState(cached?.more ?? false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const olderBusy = useRef(false);
   const msgsRef = useRef(messages);
@@ -95,7 +102,7 @@ export function useChat(room: string | null, user: string) {
   useEffect(() => {
     if (!room || !user) return;
     // A room opened before shows its last known list right away while the socket (re)connects.
-    const cached = chatCache.get(room);
+    const cached = chatCache.get(cacheKey);
     setStateRoom(room);
     setMessages(cached?.messages ?? []);
     // Read by the history handler before the next render: the previous room's list must not count as "older" here.
@@ -107,7 +114,7 @@ export function useChat(room: string | null, user: string) {
     setHasMore(cached?.more ?? false);
     setLoaded(cached ? room : null);
     setSynced(null);
-    readSent.current = 0;
+    readSent.current = cached?.reads[user] ?? 0;
     setView('all');
     setTyping({});
     setConnected(false);
@@ -115,6 +122,24 @@ export function useChat(room: string | null, user: string) {
     let retry: number | undefined;
     let attempt = 0;
     let probe: number | undefined;
+
+    const showCallMessage = (event: Event) => {
+      const { room: messageRoom, message, update } = (event as CustomEvent<NewMessage>).detail;
+      if (messageRoom !== room || !isCallMessage(message)) return;
+      setMessages((list) => {
+        const id = Number(message.id);
+        const next = list.findIndex((entry) => Number(entry.id) >= id);
+        if (next >= 0 && Number(list[next].id) === id) {
+          if (list[next].leaving || callMessageStage(list[next]) >= callMessageStage(message)) return list;
+          return list.map((entry, index) => index === next ? message : entry);
+        }
+        // An update can reach a client that deleted the call entry locally.
+        if (update) return list;
+        if (next === -1) return [...list, message];
+        return [...list.slice(0, next), message, ...list.slice(next)];
+      });
+    };
+    window.addEventListener(NEW_MESSAGE, showCallMessage);
 
     const open = () => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -133,9 +158,10 @@ export function useChat(room: string | null, user: string) {
         if (ev.type === 'history') {
           // On reconnect keep the older messages already loaded.
           const first = ev.messages.length ? Number(ev.messages[0].id) : Infinity;
-          const older = msgsRef.current.filter((m) => Number(m.id) < first && !m.leaving);
+          const more = ev.more ?? ev.messages.length >= PAGE;
+          const older = more ? msgsRef.current.filter((m) => Number(m.id) < first && !m.leaving) : [];
           setMessages(older.length ? [...older, ...ev.messages] : ev.messages);
-          if (!older.length) setHasMore(ev.more ?? ev.messages.length >= PAGE);
+          if (!older.length) setHasMore(more);
           setLoaded(room);
           setSynced(room);
           setPinned(ev.pinned ?? ev.messages.filter((m) => m.pinned));
@@ -144,6 +170,7 @@ export function useChat(room: string | null, user: string) {
           // Never marked anything here: what came before joining the server is not new (the server counts the same way).
           setFloor(ev.reads?.[user] == null ? ev.floor ?? 0 : 0);
         } else if (ev.type === 'read') {
+          if (room.startsWith('dm-')) window.dispatchEvent(new Event(DIRECT_CHAT_CHANGED));
           setReads((r) => (ev.id > (r[ev.user] ?? 0) ? { ...r, [ev.user]: ev.id } : r));
         } else if (ev.type === 'reactions') {
           const set = (list: ChatMessage[]) => list.map((x) => (String(x.id) === String(ev.id) ? { ...x, reactions: ev.reactions } : x));
@@ -151,6 +178,10 @@ export function useChat(room: string | null, user: string) {
           setPinned(set);
         } else if (ev.type === 'update') {
           const m = ev.message;
+          if (isCallMessage(m)) {
+            announce(room, m, true);
+            return;
+          }
           const patch = (list: ChatMessage[]) =>
             list.map((x) =>
               x.id === m.id ? m : x.reply && x.reply.id === m.id ? { ...x, reply: { id: m.id, user: m.user, content: previewText(m).slice(0, 200), photo: firstPhotoUrl(m.attachments) ?? null } } : x,
@@ -181,6 +212,7 @@ export function useChat(room: string | null, user: string) {
         } else if (ev.type === 'message') {
           const nm = ev.message;
           announce(room, nm);
+          if (isCallMessage(nm)) return;
           const bump = (list: ChatMessage[]) =>
             nm.reply && !nm.sys ? list.map((x) => (String(x.id) === String(nm.reply!.id) ? { ...x, replies: (x.replies ?? 0) + 1 } : x)) : list;
           setMessages((m) => [...bump(m), nm]);
@@ -200,6 +232,7 @@ export function useChat(room: string | null, user: string) {
         else if (ev.type === 'unread') {
           window.dispatchEvent(new Event(UNREAD_CHANGED));
           if (ev.room && ev.message) announce(ev.room, ev.message);
+          else if (ev.room?.startsWith('dm-')) window.dispatchEvent(new Event(DIRECT_CHAT_CHANGED));
         }
       };
       ws.onclose = (e) => {
@@ -253,6 +286,7 @@ export function useChat(room: string | null, user: string) {
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
       window.removeEventListener('pageshow', wake);
+      window.removeEventListener(NEW_MESSAGE, showCallMessage);
       window.clearTimeout(retry);
       window.clearTimeout(probe);
       wsRef.current?.close();
@@ -262,11 +296,11 @@ export function useChat(room: string | null, user: string) {
       setReads({});
       setTyping({});
     };
-  }, [room, user]);
+  }, [room, user, cacheKey]);
 
   useEffect(() => {
-    if (room && loaded === room) chatCache.set(room, { messages: messages.filter((m) => !m.leaving), pinned, reads, more: hasMore });
-  }, [room, loaded, messages, pinned, reads, hasMore]);
+    if (room && loaded === room) chatCache.set(cacheKey, { messages: messages.filter((m) => !m.leaving), pinned, reads, more: hasMore });
+  }, [room, cacheKey, loaded, messages, pinned, reads, hasMore]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -405,7 +439,7 @@ export function useChat(room: string | null, user: string) {
 
   // Until the reset runs, show the new room's cache (or nothing), never the previous room's messages.
   const stale = stateRoom !== room;
-  const early = stale && room ? chatCache.get(room) : undefined;
+  const early = stale ? cached : undefined;
   return {
     messages: stale ? (early?.messages ?? NONE) : messages,
     reveal,

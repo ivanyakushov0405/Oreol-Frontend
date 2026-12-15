@@ -1,11 +1,14 @@
+import { ChatHeaderActions } from '../../features/chat/ChatHeaderActions';
+import { DirectChatList, DirectConversation, useDirectChats } from '../../features/chat/DirectChats';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { parseRoute, paths, useUrlSync } from '../../app/router';
 import type { AppState } from '../../app/useAppState';
 import { UserPanel } from '../../features/account/UserPanel';
 import { presenceLine } from '../../features/account/status';
-import { ChatBody, PinnedButton } from '../../features/chat/ChatBody';
-import { ChatInfo, openChatSearch, useChatSearchActive } from '../../features/chat/ChatInfo';
-import { serverMuteKey, setMuted, useMuted } from '../../features/notifications/mute';
+import { ChatBody } from '../../features/chat/ChatBody';
+import { ChatMoreButton } from '../../features/chat/ChatMore';
+import { ChatInfo, openChatSearch } from '../../features/chat/ChatInfo';
+import { serverMuteKey, useMuted } from '../../features/notifications/mute';
 import { TypingLine } from '../../features/chat/TypingLine';
 import { chatUnread, UnreadBadge } from '../../features/chat/unread';
 import { MemberCard } from '../../features/members/MemberCard';
@@ -20,7 +23,7 @@ import { UserSettingsBody } from '../../features/settings/UserSettings';
 import { canOpenServerSection, isServerSection, isUserSection, SERVER_NAV, USER_NAV, serverSectionTitle, userNavOf, userSectionTitle, type ServerSection, type UserSection } from '../../features/settings/nav';
 import { VoiceStage } from '../../features/voice/VoiceStage';
 import { Elapsed, VoiceStatus } from '../../features/voice/VoiceStatus';
-import { Icon, type IconName } from '../../shared/icons';
+import { Icon, StrikeIcon, type IconName } from '../../shared/icons';
 import { type Channel, type ServerId } from '../../shared/model';
 import { plural, t } from '../../shared/i18n';
 
@@ -44,20 +47,25 @@ function TitleButton({ icon, open, disabled, onClick, children }: { icon: IconNa
 }
 
 export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer: () => void }) {
-  const [home, setHome] = useState(false);
+  const [home, setHome] = useState(() => parseRoute(location.pathname).name === 'chats');
   const [channelId, setChannelId] = useState<string | null>(null);
   // Without a channel of its own (a server just entered) it is the last text channel opened there.
   const channel = app.server.channels.find((c) => c.id === channelId) ?? app.textChannel ?? app.server.channels[0];
-  const searchActive = useChatSearchActive(channel?.room);
   const [showMembers, setShowMembers] = useState(true);
+  const { call, open: openDirect, startCall } = useDirectChats();
   const [voiceChat, setVoiceChat] = useState(false);
+  const [voiceChatClosing, setVoiceChatClosing] = useState(false);
+  useEffect(() => {
+    if (!voiceChatClosing) return;
+    const timer = window.setTimeout(() => setVoiceChatClosing(false), 240);
+    return () => window.clearTimeout(timer);
+  }, [voiceChatClosing]);
   const canViewVoiceChat = app.voice.state === 'connected' && app.voice.server === app.server.id && app.voice.channel === channel?.room;
   useEffect(() => {
     if (!canViewVoiceChat && voiceChat) setVoiceChat(false);
   }, [canViewVoiceChat, voiceChat]);
   /** Chat info dropdown: under the main title, or (side) under the voice channel's side chat title. */
   const [info, setInfo] = useState<{ side: boolean } | null>(null);
-  const muted = useMuted(channel?.room);
   const serverMuted = useMuted(serverMuteKey(app.server.id));
   // Before paint, so the chat never shows the previous channel's messages under the new title.
   useLayoutEffect(() => {
@@ -124,7 +132,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
     setChannelId(ch?.id ?? null);
     setVoiceChat(r.sub === 'chat' && ch?.kind === 'voice');
     if (r.sub === 'settings') setOverlay({ kind: 'server', section: isServerSection(r.section) ? r.section : 'overview' });
-  });
+  }, false, true);
 
   if (overlay?.kind === 'user') {
     return (
@@ -197,13 +205,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
       <aside className="sidebar glass">
         {home ? (
           <>
-            <div className="sidebar-head">{t('Личные сообщения')}</div>
-            <div className="sidebar-scroll">
-              <div className="empty-state" style={{ marginTop: 40, fontSize: 13 }}>
-                <b>{t('Пока пусто')}</b>
-                {t('Личные сообщения скоро будут')}
-              </div>
-            </div>
+            <div className="sidebar-scroll direct-sidebar"><DirectChatList app={app} /></div>
           </>
         ) : (
           <>
@@ -231,32 +233,20 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
             </div>
           </>
         )}
-        <VoiceStatus
+        <VoiceStatus peer={call?.peer}
           app={app}
           onOpen={() => {
+            if (call) { void openDirect(call.peer).catch((err: Error) => app.notify(err.message, 'error')); return; }
             setHome(false);
             if (app.voice.server) app.setServerId(app.voice.server as ServerId);
             setChannelId(app.serverById(app.voice.server)?.channels.find((c) => c.room === app.voice.channel)?.id ?? null);
           }}
         />
-        <UserPanel app={app} onStage={!home && app.inVoiceHere} onSettings={openSettings} onProfile={() => setOverlay({ kind: 'user', section: 'account-edit' })} />
+        <UserPanel app={app} showServerNickname={!home} onStage={!home && app.inVoiceHere} onSettings={openSettings} onProfile={() => setOverlay({ kind: 'user', section: 'account-edit' })} />
       </aside>
 
       {home ? (
-        <main className="main glass">
-          <div className="main-head">
-            <Icon name="chats" />
-            <div className="title">{t('Личные сообщения')}</div>
-          </div>
-          <div className="chat">
-            <div className="chat-scroll">
-              <div className="empty-state">
-                <b>{t('Здесь будут ваши диалоги')}</b>
-                {t('Пока доступны только чаты серверов.')}
-              </div>
-            </div>
-          </div>
-        </main>
+        <DirectConversation app={app} />
       ) : (
         <main className={'main glass' + (isVoice ? ' main-voice' : '')}>
           <div className="main-head">
@@ -282,33 +272,18 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
             </TitleButton>
             {isVoice ? (canViewVoiceChat && (
               <div className="actions">
-                <button type="button" className={'btn-chip' + (voiceChat ? ' on' : '')} onClick={() => setVoiceChat((v) => !v)}>
-                  <Icon name="chats" size={16} />
+                <button type="button" className={'btn-chip' + (voiceChat ? ' on' : '')} aria-expanded={voiceChat} onClick={() => { setVoiceChatClosing(voiceChat); setVoiceChat(!voiceChat); }}>
+                  <Icon name="chats" size={20} />
                   {t('Чат канала')}
                   {!voiceChat && <UnreadBadge n={chatUnread(app, app.lobby)} rooms={[app.lobby.room]} />}
                 </button>
               </div>
             )) : (
-            <div className="actions">
-              <PinnedButton chat={chat} />
-              <button
-                className={'icon-btn' + (muted ? ' active' : '')}
-                title={muted ? t('Включить уведомления') : t('Выключить уведомления')}
-                aria-pressed={muted}
-                onClick={() => {
-                  setMuted(channel.room, !muted);
-                  app.notify(muted ? t('Уведомления включены') : t('Уведомления выключены, кроме упоминаний'), 'success');
-                }}
-              >
-                <Icon name={muted ? 'bell-off' : 'bell'} />
+            <ChatHeaderActions app={app} chat={chat} channel={channel} onSearch={() => setInfo(null)}>
+              <button className={'icon-btn' + (showMembers ? '' : ' active')} aria-expanded={showMembers} title={t('Участники')} onClick={() => setShowMembers((s) => !s)}>
+                <StrikeIcon name="users" off={!showMembers} />
               </button>
-              <button className="icon-btn chat-search-toggle" title={t('Поиск')} aria-pressed={searchActive} onClick={() => (setInfo(null), openChatSearch(channel.room))}>
-                <Icon name="search" />
-              </button>
-              <button className={'icon-btn' + (showMembers ? ' active' : '')} title={t('Участники')} onClick={() => setShowMembers((s) => !s)}>
-                <Icon name="users" />
-              </button>
-            </div>
+            </ChatHeaderActions>
             )}
           </div>
           {isVoice ? (
@@ -324,8 +299,8 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
         </main>
       )}
 
-      {!home && isVoice && canViewVoiceChat && voiceChat && (
-        <aside className="side-chat glass">
+      {!home && isVoice && canViewVoiceChat && (voiceChat || voiceChatClosing) && (
+        <aside className="side-chat glass sliding-panel" aria-hidden={!voiceChat} {...(!voiceChat ? { inert: '' } : {})}>
           <div className="main-head">
             <TitleButton icon="chats" open={!!info?.side} onClick={() => setInfo(info ? null : { side: true })}>
               <div className="title">{t('Чат · ')}{voiceName}</div>
@@ -334,10 +309,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
               </div>
             </TitleButton>
             <div className="actions">
-              <PinnedButton chat={app.lobby} />
-              <button className="icon-btn" title={t('Закрыть чат')} onClick={() => setVoiceChat(false)}>
-                <Icon name="close" />
-              </button>
+              <ChatMoreButton app={app} chat={app.lobby} channel={channel} onSearch={() => openChatSearch(channel.room)} />
             </div>
           </div>
           <ChatBody app={app} chat={app.lobby} channel={channel} compact />
@@ -345,8 +317,8 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
         </aside>
       )}
 
-      {!home && !isVoice && showMembers && (
-        <aside className="members glass">
+      {!home && !isVoice && (
+        <aside className="members glass sliding-panel" aria-hidden={!showMembers} {...(!showMembers ? { inert: '' } : {})}>
           <div className="members-head">
             <b>{t('Участники')}</b>
             <span>
@@ -384,6 +356,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
       {card && (
         <MemberCard
           app={app}
+          onCall={() => { setCard(null); void startCall(card.name); }}
           name={card.name}
           me={card.name === app.name}
           at={{ x: card.x, y: card.y }}

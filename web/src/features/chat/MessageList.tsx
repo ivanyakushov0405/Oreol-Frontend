@@ -1,10 +1,10 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { haptic } from '../../shared/haptic';
 import { Icon } from '../../shared/icons';
-import { firstPhotoUrl, handleOf, type Attachment, type ChatMessage } from '../../shared/model';
+import { firstPhotoUrl, handleOf, isCallMessage, type Attachment, type ChatMessage } from '../../shared/model';
 import { Avatar } from '../../shared/ui/Avatar';
-import { Nick } from '../members/Nick';
+import { Nick, useDisplayName } from '../members/Nick';
 import { userMenuProps } from '../members/userMenu';
 import { unreadCount } from './unread';
 import { easing, scrollEase, stopEase } from '../../shared/scroll';
@@ -18,6 +18,43 @@ import { dateFormat, lang, t } from '../../shared/i18n';
 
 const timeFmt = dateFormat({ hour: '2-digit', minute: '2-digit' });
 const dayFmt = dateFormat({ day: 'numeric', month: 'long' });
+
+function CallHistoryMessage({ message, me, date, press }: {
+  message: ChatMessage; me: string; date: Date; press?: ComponentPropsWithoutRef<'div'>;
+}) {
+  const name = useDisplayName(message.user, false);
+  const mine = message.user === me;
+  const declined = message.sys === 'call-declined';
+  const unanswered = message.sys === 'call-unanswered' || message.sys === 'call-missed';
+  const missed = unanswered && !mine;
+  let label = mine ? t('Вы начали звонок') : t('{name} начал звонок', { name });
+  if (missed) label = t('Вы пропустили звонок от {name}', { name });
+  if (message.sys === 'call-ended') label = t('Звонок завершён');
+  if (message.sys === 'call-finished') {
+    const seconds = Number(message.content);
+    if (Number.isSafeInteger(seconds) && seconds > 0) {
+      const duration = [
+        [Math.floor(seconds / 3600), 'hour'],
+        [Math.floor(seconds / 60) % 60, 'minute'],
+        [seconds % 60, 'second'],
+      ] as const;
+      const formatted = duration.filter(([value]) => value > 0)
+        .map(([value, unit]) => new Intl.NumberFormat(lang, { style: 'unit', unit, unitDisplay: 'short' }).format(value))
+        .join(' ');
+      label = mine
+        ? t('Вы начали звонок, который продлился {duration}', { duration: formatted })
+        : t('{name} начал звонок, который продлился {duration}', { name, duration: formatted });
+    }
+  }
+  return <div {...press} className={'sys-row call-result' + (declined ? ' declined' : '') + (message.leaving ? ' msg-out' : '')}
+    data-mid={message.id}>
+    <span className="date-pill sys-note sn-one">
+      <Icon name={declined ? 'phone-declined' : missed ? 'phone-missed' : 'phone'} size={16} />
+      <span>{label}</span>
+      <time dateTime={date.toISOString()}>{timeFmt.format(date)}</time>
+    </span>
+  </div>;
+}
 
 function fwdTime(orig: Date, msg: Date) {
   const t = timeFmt.format(orig);
@@ -61,7 +98,7 @@ export interface MessageActions {
 }
 
 // lang is passed only so the memoized list re-renders on a language switch
-type ListProps = { messages: ChatMessage[]; me: string; empty: ReactNode; room?: string; lang?: string; sent?: { room: string }; onResult?: (id: ChatMessage['id']) => void; searchQuery?: string } & MessageActions;
+type ListProps = { direct?: boolean; messages: ChatMessage[]; me: string; empty: ReactNode; room?: string; lang?: string; sent?: { room: string }; onResult?: (id: ChatMessage['id']) => void; searchQuery?: string } & MessageActions;
 
 /**
  * Messages rendered at once and added per step when scrolled to the top. The rest of loaded history stays
@@ -173,6 +210,7 @@ function heartBurst(x: number, y: number) {
 function MessageListImpl({
   messages: all,
   room = '',
+  direct,
   me,
   empty,
   onMenu,
@@ -761,7 +799,16 @@ function MessageListImpl({
         pin();
       });
     };
-    const ro = new ResizeObserver(schedule);
+    const ro = new ResizeObserver(() => {
+      if (holding.current === roomRef.current) toSpot(el);
+      else if (stick.current) el.scrollTop = rest(el);
+      if (el.matches('.direct-call-half[data-resizing] + .chat .chat-scroll')) {
+        window.clearTimeout(settle);
+        settle = window.setTimeout(full, 120);
+        return;
+      }
+      schedule();
+    });
     ro.observe(el);
     let composer: Element | null = null;
     const observeComposer = () => {
@@ -824,6 +871,7 @@ function MessageListImpl({
     stick.current = false;
     // Only the list scrolls: scrollIntoView also moved the phone stage sideways and broke the swipes.
     const el = ref.current!;
+    const belowCall = el.parentElement?.previousElementSibling?.classList.contains('direct-call-half');
     const sel = `:scope > [data-mid="${CSS.escape(String(focus.id))}"]`;
     // Measured every frame: link previews and pictures above the message load during the scroll and push it down.
     scrollEase(el, () => {
@@ -831,7 +879,15 @@ function MessageListImpl({
       if (!cur) return el.scrollTop;
       const box = el.getBoundingClientRect();
       const r = cur.getBoundingClientRect();
-      return el.scrollTop + r.top + r.height / 2 - (box.top + box.height / 2);
+      let middle = box.top + box.height / 2;
+      if (belowCall) {
+        // The list extends under the call; its padding starts the unobstructed message area.
+        const { paddingTop, paddingBottom } = getComputedStyle(el);
+        const bottom = box.bottom - parseFloat(paddingBottom);
+        const top = Math.min(bottom, box.top + parseFloat(paddingTop));
+        middle = (top + bottom) / 2;
+      }
+      return el.scrollTop + r.top + r.height / 2 - middle;
     });
     // The class comes off when the fade ends rather than on a timer a rerun would cancel (that left the ring standing).
     row.classList.remove('flash');
@@ -1017,6 +1073,11 @@ function MessageListImpl({
     const media = (m.attachments ?? []).filter((a) => !a.file);
     const docs = (m.attachments ?? []).filter((a) => a.file);
     const replyPhoto = reply && !reply.deleted ? reply.photo || firstPhoto.get(String(reply.id)) : undefined;
+    if (isCallMessage(m)) {
+      items.push(<CallHistoryMessage key={m.id} message={m} me={me} date={d}
+        press={m.leaving ? undefined : pressProps(m)} />);
+      return;
+    }
     if (m.sys === 'pin' || m.sys === 'unpin') {
       const gone = !reply || reply.deleted;
       const sel = !!selected?.has(String(m.id));
@@ -1037,11 +1098,11 @@ function MessageListImpl({
             <span
               className="sn-nick"
               role="link"
-              {...userMenuProps(m.user)}
+              {...userMenuProps(m.user, direct)}
               onClick={(e) => {
                 if (selecting) return;
                 e.stopPropagation();
-                openProfile(m.user, { inChat: true });
+                openProfile(m.user, { inChat: true, direct });
               }}
             >
               <Nick name={m.user} />
@@ -1072,7 +1133,7 @@ function MessageListImpl({
     ) : null;
     items.push(
       <div
-        className={'msg' + (joins(i) ? ' g-cont' : '') + (joins(i + 1) ? ' g-more' : '') + (m.leaving ? ' msg-out' : '') + (mine ? ' mine' : '') + (selecting ? ' selecting' : '') + (isSel ? ' selected' : '') + (!mine && mentionsMe(m.content, myTag) ? ' mention-me' : '')}
+        className={'msg' + (joins(i) ? ' g-cont' : '') + (joins(i + 1) ? ' g-more' : '') + (m.leaving ? ' msg-out' : '') + (mine ? ' mine' : '') + (selecting ? ' selecting' : '') + (isSel ? ' selected' : '') + (!direct && !mine && mentionsMe(m.content, myTag) ? ' mention-me' : '')}
         key={m.id}
         data-mid={m.id}
         data-pin={m.pinned ? '' : undefined}
@@ -1093,8 +1154,8 @@ function MessageListImpl({
             <Icon name="reply" size={20} />
           </span>
         )}
-        {!mine && (
-          <span className="msg-ava" {...userMenuProps(m.user)} onClick={(e) => (e.stopPropagation(), !selecting && openProfile(m.user, { inChat: true }))}>
+        {!mine && !direct && (
+          <span className="msg-ava" {...userMenuProps(m.user, direct)} onClick={(e) => (e.stopPropagation(), !selecting && openProfile(m.user, { inChat: true, direct }))}>
             <Avatar name={m.user} size={34} />
           </span>
         )}
@@ -1104,8 +1165,8 @@ function MessageListImpl({
         >
           <span className="bubble-jump-ring" aria-hidden="true" />
           <div className="meta">
-            {!mine && (
-              <span className="msg-nick" role="button" tabIndex={0} {...userMenuProps(m.user)} onClick={(e) => (e.stopPropagation(), !selecting && openProfile(m.user, { inChat: true }))}>
+            {!mine && !direct && (
+              <span className="msg-nick" role="button" tabIndex={0} {...userMenuProps(m.user, direct)} onClick={(e) => (e.stopPropagation(), !selecting && openProfile(m.user, { inChat: true, direct }))}>
                 <Nick name={m.user} />
               </span>
             )}
@@ -1165,7 +1226,7 @@ function MessageListImpl({
           )}
           {!!media.length && <PhotoGrid photos={media} onOpen={selecting ? undefined : (i) => setViewer({ photos: media, i })} />}
           {!!docs.length && <FileList files={docs} selecting={!!selecting} />}
-          {!!m.content && <div className="text">{withMentions(m.content, myTag, searchQuery)}</div>}
+          {!!m.content && <div className="text">{withMentions(m.content, direct ? null : myTag, searchQuery)}</div>}
           {link && (!m.attachments?.length || invitePreviewPath(link)) && <LinkPreview url={link} />}
           {!!m.reactions?.length && (
             <div className="reactions">
@@ -1207,8 +1268,9 @@ function MessageListImpl({
       onTouchEnd={(e) => void (motion.current.touch = e.touches.length > 0)}
       onTouchCancel={() => void (motion.current.touch = false)}
       onScroll={(e) => {
-        dayAwake();
         const el = e.currentTarget;
+        if (el.matches('.direct-call-half[data-resizing] + .chat .chat-scroll')) return;
+        dayAwake();
         const mo = motion.current;
         const now = performance.now();
         if (now - mo.t < 100) mo.v = mo.v * 0.5 + ((el.scrollTop - mo.top) / Math.max(1, now - mo.t)) * 0.5;

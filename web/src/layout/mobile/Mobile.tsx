@@ -1,3 +1,4 @@
+import { DirectCallBadge, DirectChatList, DirectConversation, DirectUnreadBadge, useDirectChats } from '../../features/chat/DirectChats';
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { markForward, markReturn, parseRoute, paths, useUrlSync } from '../../app/router';
 import type { AppState } from '../../app/useAppState';
@@ -5,10 +6,10 @@ import { STATUS_ITEMS } from '../../features/account/AccountMenu';
 import { presenceLine } from '../../features/account/status';
 import { ChatBody, PinnedButton } from '../../features/chat/ChatBody';
 import { ChatInfo, openChatSearch, useChatSearchActive } from '../../features/chat/ChatInfo';
-import { serverMuteKey, setMuted, useMuted } from '../../features/notifications/mute';
+import { serverMuteKey, setMuted, useMuted, useMutedRooms } from '../../features/notifications/mute';
 import { TypingLine } from '../../features/chat/TypingLine';
 import { MENTION_EVENT } from '../../features/chat/mentions';
-import { chatUnread, UnreadBadge } from '../../features/chat/unread';
+import { chatUnread, serverUnreadCount, UnreadBadge } from '../../features/chat/unread';
 import { MemberCard } from '../../features/members/MemberCard';
 import { MemberRow } from '../../features/members/MemberRow';
 import { EDIT_PROFILE_EVENT, openProfile, ProfileDetails, setProfileOpener } from '../../features/profile/profile';
@@ -21,11 +22,11 @@ import { UserSettingsBody } from '../../features/settings/UserSettings';
 import { canOpenServerSection, isServerSection, isUserSection, SERVER_NAV, USER_NAV, serverSectionTitle, userSectionTitle, type ServerSection, type UserSection } from '../../features/settings/nav';
 import { VoiceStage } from '../../features/voice/VoiceStage';
 import { Elapsed } from '../../features/voice/VoiceStatus';
-import { ChatsIcon, Icon, SlidersIcon, type IconName } from '../../shared/icons';
+import { ChatsIcon, Icon, SlidersIcon, StrikeIcon, type IconName } from '../../shared/icons';
 import { handleOf, type Channel, type ServerId } from '../../shared/model';
 import { Avatar, Banner, BannerTop } from '../../shared/ui/Avatar';
 import { useEdgeSpring } from '../../shared/ui/edgeSpring';
-import { MobileCall, MobileCallPill, PILL_SPACE } from './MobileCall';
+import { MobileCall, MobileCallPill, MobileIncomingCall, PILL_SPACE } from './MobileCall';
 import { Head } from './MobileHead';
 import { useServerSwipe } from './serverSwipe';
 import { sortServers, useServerOrder } from '../../features/servers/serverOrder';
@@ -44,7 +45,7 @@ function springItem(run: () => void) {
 
 /** Screen slide duration (chat, voice, members, settings); matches the CSS animation. */
 const SLIDE_MS = 220;
-export const SLIDE_IN_MS = 340;
+export const slideInMs = () => Math.min(160, Math.max(75, Math.round(window.innerWidth / 2.4)));
 /** Pause after leaving the voice screen before the call widget comes in. */
 const CALL_AFTER_VOICE_MS = 300;
 const CALL_BEFORE_VOICE_MS = 220;
@@ -104,6 +105,7 @@ function SpringScroll(props: React.HTMLAttributes<HTMLDivElement>) {
 }
 
 export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer: () => void }) {
+  const { selected: directChat, friendsOpen, call, callRooms, incoming, startCall, select: selectDirectChat } = useDirectChats();
   const stageRef = useRef<HTMLDivElement>(null);
   // The stage and its screens never scroll sideways; a focus or scroll into view could still shift them and the
   // screen then sat off by that much, with swipes measured from the wrong place.
@@ -119,6 +121,8 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   }, []);
   useTabShadeClip(stageRef);
   const [tab, setTab] = useState<Tab>('servers');
+  const [widgetRoom, setWidgetRoom] = useState<string>();
+  const widgetBackPath = useRef<string>();
   // During the back swipe the lower screen renders again and appears under the sliding upper one.
   const [peek, setPeek] = useState(false);
   // The icon bounce plays only on tab taps, not when the tab bar reappears (leaving voice or chat).
@@ -127,6 +131,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   const tabInTimer = useRef(0);
   const pickTab = (t: Tab) => {
     if (t !== tab) {
+      if (t === 'chats') selectDirectChat(undefined);
       const st = stageRef.current;
       if (st) {
         st.dataset.tabIn = '';
@@ -152,7 +157,6 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     },
   });
   const [open, setOpen] = useState<Channel | null>(null);
-  const activeChannelId = app.server.channels.find((channel) => channel.room === open?.room)?.id ?? null;
   const [voiceChat, setVoiceChat] = useState(false);
   const [settings, setSettings] = useState<UserSection | null>(null);
   useEffect(() => {
@@ -252,7 +256,12 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     };
   }, []);
   const online = app.membersOnline;
+  const mutedRooms = useMutedRooms();
+  const serverUnread = app.servers.reduce((count, server) => count + serverUnreadCount(app, server, mutedRooms), 0);
   const [leaving, setLeaving] = useState<string | null>(null);
+  const activeChannelId = leaving === 'chat' || leaving === 'voice'
+    ? null
+    : app.server.channels.find((channel) => channel.room === open?.room)?.id ?? null;
   const leaveTimer = useRef<number | undefined>(undefined);
   const close = (key: string, done: () => void) => {
     if (leaving) return;
@@ -261,14 +270,19 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     leaveTimer.current = window.setTimeout(() => {
       done();
       setLeaving(null);
-    }, SLIDE_MS);
+    }, Number(stageRef.current?.dataset.swiped) || SLIDE_MS);
   };
   useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
   // Hide the lower screen only once the upper one has fully slid in, otherwise it is empty underneath during the animation.
   // Settings screens count as upper screens too: their background is transparent (the torus shows), so the screen below fades.
   const settingsOpen = [settingsHome, serverHome, !!settings, !!serverSection].filter(Boolean).length;
-  const top = !!open || members || settingsOpen > 0;
-  const settled = useSettled(top);
+  const directOpen = tab === 'chats' && (!!directChat || friendsOpen);
+  const splitCallOpen = directOpen && !!directChat && !!callRooms[directChat.room];
+  const accountOverCall = directOpen && !!call && call.room === directChat?.room
+    && (settings === 'account' || settings === 'account-edit');
+  const underlyingTop = directOpen || !!open || members || settingsOpen > 0;
+  const top = !!widgetRoom || underlyingTop;
+  const settled = useSettled(underlyingTop);
   const initialCover = useRef(false);
   useEffect(() => {
     if (settled) initialCover.current = false;
@@ -277,11 +291,13 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   const overVoice = useRef(false);
   // Only the top screen itself slides away (not a nested one such as the lobby chat inside voice or a settings section).
   const leavingTop =
+    leaving === 'widget-call' ||
+    leaving === 'direct' ||
     leaving === 'chat' ||
     (leaving === 'voice' && !overVoice.current) ||
     leaving === 'members' ||
     (settingsOpen === 1 && (leaving === 'home' || leaving === 'shome' || leaving === 'ssec' || leaving === 'settings'));
-  const covered = top && (settled || initialCover.current) && !leavingTop && !peek;
+  const covered = underlyingTop && (settled || initialCover.current) && (!leavingTop || leaving === 'widget-call') && !peek;
   const quiet = useRef(new Set<string>());
   const firstApply = useRef(true);
   const slide = (key: string) => (leaving === key ? ' m-slide out' : ' m-slide' + (quiet.current.has(key) ? ' m-quiet' : ''));
@@ -331,15 +347,17 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
    */
   // Leaving our voice screen (Back or swipe), the screen below comes in first and the widget follows a second later.
   const [callHold, setCallHold] = useState(false);
+  const activeDirectRoom = call && app.voice.server === call.id ? call.room : undefined;
+  const ownDirectScreen = !!activeDirectRoom && (activeDirectRoom === widgetRoom || directOpen && activeDirectRoom === directChat?.room);
   useEffect(() => {
-    if (leaving === 'voice' && app.inVoiceHere) setCallHold(true);
+    if (leaving === 'voice' && app.inVoiceHere || (leaving === 'direct' || leaving === 'widget-call') && ownDirectScreen) setCallHold(true);
   }, [leaving]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!callHold) return;
     const id = window.setTimeout(() => setCallHold(false), CALL_AFTER_VOICE_MS);
     return () => window.clearTimeout(id);
   }, [callHold]);
-  const ownVoiceScreen = inCall && open?.kind === 'voice' && open.room === app.voice.channel;
+  const ownVoiceScreen = ownDirectScreen || inCall && open?.kind === 'voice' && open.room === app.voice.channel;
   const onOwnVoice = ownVoiceScreen || (callHold && inCall);
   const [callClosing, setCallClosing] = useState(false);
   const callCloseTimer = useRef<number | undefined>();
@@ -364,11 +382,12 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
    * On the You tab the stage does not move under the pill (the profile must not jump when settings close);
    * only screens opened on top get the pill offset.
    */
-  const pillOver = inCall && callMin && !onOwnVoice && !callClosing && tab === 'you' && top;
+  const pillOver = !incoming && inCall && callMin && !onOwnVoice && !callClosing && tab === 'you' && top;
   const callH = callSize.h ?? 0;
+  const [incomingHeight, setIncomingHeight] = useState(0);
   /** Animate the height only when the widget itself collapses, expands or leaves; on tab changes screens settle instantly. */
   const [callAnim, setCallAnim] = useState(false);
-  const animKey = `${inCall}:${callMin}:${onOwnVoice || callClosing}`;
+  const animKey = `${inCall}:${callMin}:${onOwnVoice || callClosing}:${!!incoming}`;
   const lastAnimKey = useRef(animKey);
   useLayoutEffect(() => {
     if (lastAnimKey.current === animKey) return;
@@ -377,9 +396,12 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     const id = window.setTimeout(() => setCallAnim(false), 560);
     return () => window.clearTimeout(id);
   }, [animKey]);
-  const callSpace = !inCall || onOwnVoice || callClosing ? 0 : callSize.drag != null ? Math.max(pillSpace, callH + callSize.drag) : callMin ? pillSpace : callH;
+  const activeCallSpace = !inCall || onOwnVoice || callClosing ? 0 : callMin ? pillSpace : callH;
+  const callSpaceTo = incoming ? incomingHeight : activeCallSpace;
+  const callSpace = !incoming && activeCallSpace && callSize.drag != null
+    ? Math.max(pillSpace, callH + callSize.drag)
+    : callSpaceTo;
   const ret = useRef<null | (() => void)>(null);
-  const retChat = useRef(false);
   const [below, setBelow] = useState<Channel | null>(null);
   /**
    * Chat under another server's voice: while voice is open the app is on the voice server and that chat empties
@@ -422,15 +444,19 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     }
     close('voice', back);
   };
-  const openVoice = (withChat = false, here = false) => afterCallCloses(() => {
+  const openVoice = (here = false) => afterCallCloses(() => {
+    if (call) {
+      markForward();
+      setWidgetRoom(call.room);
+      return;
+    }
     const onVoice = !!open && open.kind === 'voice';
-    if (!onVoice && !here && !withChat) {
+    if (!onVoice && !here) {
       ret.current = null;
       setBelow(null);
       setTab('servers');
     } else if (!onVoice) {
       // Voice goes on top of whatever is open: nothing below closes or reopens.
-      retChat.current = withChat;
       const was = { open, sid: app.serverId };
       const keep = { chat: !!open, members, home: settingsHome, settings: !!settings, shome: serverHome, ssec: !!serverSection };
       setBelow(open && open.kind === 'text' ? open : null);
@@ -457,11 +483,9 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
         app.setServerId(app.voice.server as ServerId);
       }
       setChatMenu(false);
-      setVoiceChat(withChat);
+      setVoiceChat(false);
       if (voiceCh) setOpen(voiceCh);
       return;
-    } else if (!withChat) {
-      retChat.current = false;
     }
     if (app.voice.server) app.setServerId(app.voice.server as ServerId);
     setSettings(null);
@@ -470,7 +494,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     setServerSection(null);
     setMembers(false);
     setChatMenu(false);
-    setVoiceChat(withChat);
+    setVoiceChat(false);
     if (voiceCh) setOpen(voiceCh);
   });
 
@@ -518,7 +542,32 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   if (settingsHome) path = paths.settings();
   if (settings) path = paths.settings(settings);
   if (open && open.kind === 'voice' && overVoice.current) path = paths.channel(sid, open.id, voiceChat);
+  const underlyingPath = path;
+  const widgetPath = `${paths.chats()}/call`;
+  const closeWidget = (fromHistory = false) => close('widget-call', () => {
+    if (!fromHistory && location.pathname === widgetPath && history.state?.prev === underlyingPath) {
+      widgetBackPath.current = underlyingPath;
+      markReturn();
+    }
+    setWidgetRoom(undefined);
+  });
+  if (widgetRoom) path = widgetPath;
   const applyRoute = (p: string) => {
+    const restored = widgetBackPath.current === p;
+    widgetBackPath.current = undefined;
+    if (restored) return;
+    if (p === widgetPath && call) {
+      firstApply.current = false;
+      afterCallCloses(() => setWidgetRoom(call.room));
+      return;
+    }
+    if (widgetRoom) {
+      if (p === underlyingPath) {
+        if (!leaving) closeWidget(true);
+        return;
+      }
+      setWidgetRoom(undefined);
+    }
     const r = parseRoute(p);
     const srv = r.name === 'server' ? app.serverById(r.sid) : undefined;
     if (srv && srv.id !== app.server.id) {
@@ -541,6 +590,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     };
     if (firstApply.current) {
       firstApply.current = false;
+      if (want.tab === 'chats') selectDirectChat(undefined);
       initialCover.current = !!(want.open || want.members || want.serverHome || want.serverSection || want.settingsHome || want.settings);
       if (want.open) quiet.current.add(want.open.kind === 'voice' ? 'voice' : 'chat');
       if (want.voiceChat) quiet.current.add('vchat');
@@ -599,16 +649,19 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   return (
     <div
       className={'m-app' + (app.glassChat ? ' glass-chat' : '') + (app.glassVoice ? ' glass-voice' : '') + (pillOver ? ' pill-over' : '') + (callSize.drag != null ? ' call-drag' : (callAnim || lastAnimKey.current !== animKey) && !onOwnVoice ? ' call-anim' : '')}
-      style={{ '--call-h': `${callSpace}px`, '--call-h-to': `${callSpace}px` } as React.CSSProperties}
+      style={{ '--call-h': `${callSpace}px`, '--call-h-to': `${callSpaceTo}px` } as React.CSSProperties}
     >
       <MobileCall
         app={app}
-        gone={onOwnVoice || callClosing}
+        gone={!!incoming || onOwnVoice || callClosing}
         min={callMin}
         onMin={() => setCallMin(true)}
         onOpen={() => openVoice()}
-        onOpenHere={() => openVoice(false, true)}
-        onMeasure={(h, drag) => setCallSize((s) => (s.h === h && s.drag === drag ? s : { h, drag }))}
+        onOpenHere={() => openVoice(true)}
+        onMeasure={(h, drag) => {
+          const layoutDrag = splitCallOpen ? null : drag;
+          setCallSize((s) => (s.h === h && s.drag === layoutDrag ? s : { h, drag: layoutDrag }));
+        }}
         // Microphone highlight in the widget everywhere except the channel list of our voice server (the list itself glows there).
         liveMic={covered || tab !== 'servers' || app.serverId !== app.voice.server}
         onMore={(btn) => {
@@ -616,7 +669,8 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           setCallMenu((m) => (m ? null : { top: r.bottom + 8, right: Math.max(12, window.innerWidth - r.right) }));
         }}
       />
-      <MobileCallPill app={app} shown={inCall && callMin && !onOwnVoice && !callClosing} onExpand={() => (land ? openVoice() : setCallMin(false))} />
+      <MobileCallPill app={app} shown={!incoming && inCall && callMin && !onOwnVoice && !callClosing} onExpand={() => (land ? openVoice() : setCallMin(false))} />
+      <MobileIncomingCall onMeasure={setIncomingHeight} />
       {callMenu && (
         <>
           <div className="popover-backdrop m-menu-backdrop" onClick={() => setCallMenu(null)} />
@@ -625,10 +679,6 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
               <Icon name={app.voice.screenOn ? 'screen-share-stop' : 'screen-share'} />
               <span>{app.voice.screenOn ? t('Остановить демонстрацию') : t('Демонстрация экрана')}</span>
             </button>
-            <button role="menuitem" className="m-menu-item" onClick={() => { setCallMenu(null); openVoice(true); }}>
-              <Icon name="chats" />
-              <span>{t('Чат канала')}</span>
-            </button>
             <button role="menuitem" className="m-menu-item" onClick={() => { setCallMenu(null); setSettings('voice'); }}>
               <Icon name="settings" />
               <span>{t('Голос и звук')}</span>
@@ -636,13 +686,13 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           </div>
         </>
       )}
-      <div className="m-stage" ref={stageRef}>
+      <div className="m-stage" ref={stageRef} style={{ '--screen-enter': `${slideInMs()}ms ease-out` } as React.CSSProperties}>
       {!covered && tab === 'servers' && (
         <div className={'m-servers' + underMain}>
           <Hold hold={holdUnder.current}>
           <h2 className="m-tab-title">{t('Серверы')}</h2>
           <div className="m-servers-row">
-          <Rail app={app} home={false} noHome onHome={() => setTab('chats')} onCreateServer={onCreateServer} onServer={(id: ServerId) => app.setServerId(id)} />
+          <Rail app={app} home={false} noHome onHome={() => pickTab('chats')} onCreateServer={onCreateServer} onServer={(id: ServerId) => app.setServerId(id)} />
           <div className="srv-stack" ref={stackRef}>
           <aside className={'sidebar glass' + (srvSwitch ? ' srv-switch' : '')} data-srv-dir={srvDir.current === 1 ? 'next' : 'prev'}>
             <div key={app.server.id} className="srv-body">
@@ -683,12 +733,11 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       )}
 
       {!covered && tab === 'chats' && (
-        <div className={'m-section' + underMain}>
-          <h2>{t('Чаты')}</h2>
-          <div className="empty-state" style={{ marginTop: 32, fontSize: 13 }}>
-            <b>{t('Личных сообщений пока нет')}</b>
-            {t('Здесь будут ваши диалоги и групповые чаты. Чаты серверов находятся во вкладке «Серверы».')}
-          </div>
+        <div className={'direct-mobile-list' + underMain}>
+          <DirectChatList app={app} mobile onSelectRoom={(room) => {
+            if (room === activeDirectRoom) afterCallCloses(() => selectDirectChat(room));
+            else selectDirectChat(room);
+          }} />
         </div>
       )}
 
@@ -702,36 +751,43 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           <div className="m-list glass">
             <div className="overline">{t('Статус')}</div>
             {STATUS_ITEMS.map((st) => (
-              <button
-                key={st.id}
-                role="radio"
-                aria-checked={app.status === st.id}
-                className={'m-item' + (app.status === st.id ? ' on' : '')}
-                onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)}
-                onClick={(e) => springNavigate(e, () => app.setStatus(st.id), .75)}
-              >
-                <i className={`m-dot status-${st.id}`} />
-                <span className="grow">{st.label}</span>
-                {app.status === st.id && <Icon name="check" size={18} />}
-              </button>
+              <div className="m-settings-row" key={st.id}>
+                <button
+                  role="radio"
+                  aria-checked={app.status === st.id}
+                  className={'m-item' + (app.status === st.id ? ' on' : '')}
+                  onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)}
+                  onClick={(e) => springNavigate(e, () => app.setStatus(st.id), .75)}
+                >
+                  <i className={`m-dot status-${st.id}`} />
+                  <span className="grow">{st.label}</span>
+                  {app.status === st.id && <Icon name="check" size={18} />}
+                </button>
+              </div>
             ))}
           </div>
           <div className="m-list glass">
-            <button className="m-item" onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)} onClick={(e) => springNavigate(e, () => setSettings('account-edit'), .75)}>
-              <Icon name="pencil" />
-              <span className="grow">{t('Редактировать профиль')}</span>
-              <Icon name="chevron-right" size={18} />
-            </button>
-            <button className="m-item" onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)} onClick={(e) => springNavigate(e, () => setSettings('appearance'), .75)}>
-              <Icon name="appearance" />
-              <span className="grow">{t('Внешний вид')}</span>
-              <Icon name="chevron-right" size={18} />
-            </button>
-            <button className="m-item" onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)} onClick={(e) => springNavigate(e, () => setSettingsHome(true), .75)}>
-              <Icon name="settings" />
-              <span className="grow">{t('Настройки')}</span>
-              <Icon name="chevron-right" size={18} />
-            </button>
+            <div className="m-settings-row">
+              <button className="m-item" onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)} onClick={(e) => springNavigate(e, () => setSettings('account-edit'), .75)}>
+                <Icon name="pencil" />
+                <span className="grow">{t('Редактировать профиль')}</span>
+                <Icon name="chevron-right" size={18} />
+              </button>
+            </div>
+            <div className="m-settings-row">
+              <button className="m-item" onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)} onClick={(e) => springNavigate(e, () => setSettings('appearance'), .75)}>
+                <Icon name="appearance" />
+                <span className="grow">{t('Внешний вид')}</span>
+                <Icon name="chevron-right" size={18} />
+              </button>
+            </div>
+            <div className="m-settings-row">
+              <button className="m-item" onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)} onClick={(e) => springNavigate(e, () => setSettingsHome(true), .75)}>
+                <Icon name="settings" />
+                <span className="grow">{t('Настройки')}</span>
+                <Icon name="chevron-right" size={18} />
+              </button>
+            </div>
           </div>
           <div className="m-list glass">
             <button className="m-item danger" onPointerDown={(e) => springPointerDown(e, e.currentTarget, .75)} onClick={(e) => springNavigate(e, app.logout, .75)}>
@@ -753,11 +809,30 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
               ) : (
                 <Icon name={t.icon} size={28} className={t.icon === 'oreol' ? 'ico-oreol' : undefined} />
               )}
+              {t.id === 'chats' && <span className="mobile-tab-badges"><DirectCallBadge /><DirectUnreadBadge /></span>}
+              {t.id === 'servers' && serverUnread > 0 && <span className="mobile-tab-badges">
+                <UnreadBadge n={serverUnread} rooms={app.servers.flatMap((server) => server.channels.map((channel) => channel.room))} />
+              </span>}
             </span>
             {t.label}
           </button>
         ))}
+        <span className="tab-highlight" aria-hidden="true">
+          {TABS.map((t) => (
+            <span key={t.id} className={'tab' + (tab === t.id ? ' on' : '') + (hop === t.id ? ' hop' : '')}>
+              <span className="tab-ico">
+                {t.id !== 'you' && <Icon name={t.icon} size={28} />}
+              </span>
+              {t.label}
+            </span>
+          ))}
+        </span>
       </nav>
+      )}
+
+      {directOpen && (
+        <DirectConversation app={app} mobile covered={!!widgetRoom} onBack={() => close('direct', () => selectDirectChat(undefined))}
+          screen={{ chat: 'm-full m-full-chat' + slide('direct'), info: slide('info'), closeInfo: (done) => close('info', done), openAccount: () => setSettings('account') }} />
       )}
 
       {chatCh && (
@@ -817,7 +892,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
                       }
                     }}
                   >
-                    <Icon name={it.icon === 'bell' && chatMuted ? 'bell-off' : it.icon} />
+                    {it.icon === 'bell' ? <StrikeIcon name="bell" off={chatMuted} /> : <Icon name={it.icon} />}
                     <span>{it.icon === 'bell' && chatMuted ? t('Включить уведомления') : it.icon === 'bell' ? t('Выключить уведомления') : it.label}</span>
                     {it.label === t('Закреплённые') && chat.pinned.length > 0 && <span className="m-menu-count">{chat.pinned.length}</span>}
                   </button>
@@ -850,7 +925,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
             icon={vchatShown ? 'chats' : 'voice'}
             onBack={() => {
               const back = ret.current;
-              if (voiceChat && !(back && retChat.current)) close('vchat', () => setVoiceChat(false));
+              if (voiceChat) close('vchat', () => setVoiceChat(false));
               else if (back) backFromVoice();
               else close('voice', () => setOpen(null));
             }}
@@ -876,7 +951,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
               vchatShown ? (
                 <PinnedButton chat={app.lobby} />
               ) : canViewVoiceChat && (
-                <button className="icon-btn has-badge" data-spring-nav title={t('Чат канала')} aria-label={t('Чат канала')} onClick={(e) => {
+                <button className="icon-btn has-badge voice-chat-open" data-spring-nav title={t('Чат канала')} aria-label={t('Чат канала')} onClick={(e) => {
                   e.currentTarget.blur();
                   springNavigate(e, () => setVoiceChat(true));
                 }}>
@@ -940,7 +1015,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           sheet
           serverIcon={app.server}
           serverOwner={cardMember?.serverOwner}
-          onCall={() => app.notify(t('Личные звонки скоро будут'))}
+          onCall={() => { setCard(null); void startCall(card); }}
           name={card}
           me={card === app.name}
           at={{ x: 0, y: 0 }}
@@ -1072,12 +1147,16 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       )}
 
       {settings && (
-        <div className={'m-settings' + (settings === 'appearance' ? ' m-appearance' : '') + belowVoice + slide('settings')}>
+        <div className={'m-settings' + (settings === 'appearance' ? ' m-appearance' : '') + (accountOverCall ? ' account-over-call' : '') + belowVoice + slide('settings')}>
           <Head title={userSectionTitle(settings)} fromTitle={settingsHome ? t('Настройки') : undefined} onBack={() => close('settings', () => setSettings(null))} />
           <SpringScroll className="settings-body" style={{ overflowY: 'auto' }}>
             <UserSettingsBody app={app} section={settings} onSection={setSettings} />
           </SpringScroll>
         </div>
+      )}
+      {widgetRoom && (
+        <DirectConversation app={app} mobile room={widgetRoom} onBack={() => closeWidget()}
+          screen={{ chat: 'm-full m-full-chat m-widget-call' + slide('widget-call'), info: slide('info'), closeInfo: (done) => close('info', done), openAccount: () => openProfile(app.name) }} />
       )}
       </div>
     </div>

@@ -1,10 +1,13 @@
+import { ProfileDetails } from '../profile/profile';
+import { Banner } from '../../shared/ui/Avatar';
+import { ChatMoreItems } from './ChatMore';
 import { springNavigate, springPointerDown } from '../../shared/ui/press';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { AppState } from '../../app/useAppState';
 import { api } from '../../shared/api';
 import { lang, dateFormat, plural, t } from '../../shared/i18n';
-import { Icon, type IconName } from '../../shared/icons';
+import { Icon, StrikeIcon, type IconName } from '../../shared/icons';
 import { fileSize, type Attachment, type Channel, type ChatMessage } from '../../shared/model';
 import { DisplayName } from '../members/Nick';
 import { setMuted, useMuted } from '../notifications/mute';
@@ -300,7 +303,7 @@ export function ChatSearchResults({ room, value, me, go }: {
   const found = usePaged<ChatMessage>(query ? `/api/chat/${encodeURIComponent(room)}/search?q=${encodeURIComponent(query)}&limit=30` : null, 'messages');
   const messages = useMemo(() => [...found.items].reverse(), [found.items]);
   return (
-    <MessageList key={query} messages={messages} me={me} onResult={go} searchQuery={query}
+    <MessageList direct={room.startsWith('dm-')} key={query} messages={messages} me={me} onResult={go} searchQuery={query}
       more={found.next != null} loadingOlder={found.loading} onOlder={found.more}
       empty={query ? <Status page={found} empty={t('Ничего не найдено')} /> : null} />
   );
@@ -310,6 +313,9 @@ export function ChatInfo({
   app,
   chat,
   channel,
+  directPeer,
+  hideProfileActions,
+  friendAction,
   full,
   screen,
   onClose,
@@ -317,6 +323,9 @@ export function ChatInfo({
   app: AppState;
   chat: Chat;
   channel: Channel;
+  directPeer?: string;
+  hideProfileActions?: boolean;
+  friendAction?: (close: () => void) => React.ReactNode;
   /** Phone: a full screen page instead of a dropdown under the title. */
   full?: boolean;
   /** Phone: a screen of its own on the stage that slides in and closes with the back swipe; the classes of its slide state. */
@@ -366,6 +375,7 @@ export function ChatInfo({
   const [viewer, setViewer] = useState<number | null>(null);
   const muted = useMuted(room);
   const body = useRef<HTMLDivElement>(null);
+  const profileScroll = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
 
@@ -388,7 +398,7 @@ export function ChatInfo({
 
   useEffect(() => {
     if (!more) return;
-    const off = (e: PointerEvent) => !(e.target as Element).closest?.('.ci-more, .ci-action') && setMore(false);
+    const off = (e: PointerEvent) => !(e.target as Element).closest?.('.ci-more, .ci-action, .pm-actions .mc-btn') && setMore(false);
     document.addEventListener('pointerdown', off);
     return () => document.removeEventListener('pointerdown', off);
   }, [more]);
@@ -419,7 +429,7 @@ export function ChatInfo({
     ? { ...remote, items: localItems, next: null, loading: false, error: false }
     : { ...remote, items: remote.loading && !remote.items.length ? localItems : remote.items };
   const list = media;
-  const sentinel = useSentinel(body, list.more, list.next != null && !list.loading);
+  const sentinel = useSentinel(directPeer ? profileScroll : body, list.more, list.next != null && !list.loading);
 
   useEffect(() => {
     body.current?.scrollTo({ top: 0 });
@@ -433,23 +443,11 @@ export function ChatInfo({
   };
   const toggleMute = () => {
     setMuted(room, !muted);
-    app.notify(muted ? t('Уведомления включены') : t('Уведомления выключены, кроме упоминаний'), 'success');
+    app.notify(muted ? t('Уведомления включены') : directPeer ? t('Уведомления выключены') : t('Уведомления выключены, кроме упоминаний'), 'success');
   };
-  const copyName = () => {
-    setMore(false);
-    void navigator.clipboard?.writeText(channel.kind === 'voice' ? channel.name : `#${channel.name}`).then(
-      () => app.notify(t('Название канала скопировано'), 'success'),
-      () => app.notify(t('Не удалось скопировать'), 'error'),
-    );
-  };
-  const lastId = useMemo(() => {
-    for (let i = chat.messages.length - 1; i >= 0; i--) if (Number(chat.messages[i].id) > 0) return chat.messages[i].id;
-    return null;
-  }, [chat.messages]);
-
   const actions: { icon: IconName; label: string; on?: boolean; run: () => void }[] = [
     { icon: 'search', label: t('Поиск'), on: searchActive, run: () => { openChatSearch(room); close(); } },
-    { icon: muted ? 'bell-off' : 'bell', label: muted ? t('Без звука') : t('Уведомления'), on: muted, run: toggleMute },
+    { icon: 'bell', label: muted && !directPeer ? t('Без звука') : t('Уведомления'), on: muted, run: toggleMute },
     { icon: 'more', label: t('Ещё'), on: more, run: () => setMore((m) => !m) },
   ];
   const items = media.items;
@@ -472,88 +470,7 @@ export function ChatInfo({
     </button>
   );
 
-  const panel = (
-    <div
-      ref={root}
-      className={'ci' + (full ? ' ci-full' : ' ci-pop glass') + (screen != null ? ' m-full m-full-info' + screen : '')}
-      // The back swipe closes the screen only where it does not switch tabs: on the first tab.
-      data-edge={tab === TABS[0].id ? '' : undefined}
-      role="dialog"
-      aria-label={t('Информация о чате')}
-    >
-      {full ? (
-        <div className={'m-head ci-head' + (screen != null ? ' pop' : '')}>
-          <button type="button" className="pill-btn glass ci-back" title={t('Назад')} aria-label={t('Назад')} onPointerDown={(e) => springPointerDown(e, e.currentTarget)} onClick={(e) => springNavigate(e, close)}>
-            <Icon name="back" />
-          </button>
-          <div className="title-pill glass ci-titlecard">
-            <Icon name={channel.kind === 'voice' ? 'voice' : 'chats'} size={24} className="title-ico" />
-            <div style={{ minWidth: 0 }}>
-              <div className="t">{channel.name}</div>
-              <div className="s">
-                {app.server.name}
-                {app.membersReady && ` · ${plural(app.members.length, 'участник', 'участника', 'участников')}`}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-      <div className="ci-head">
-        <span className="ci-ico">
-          <Icon name={channel.kind === 'voice' ? 'voice' : 'chats'} size={22} />
-        </span>
-        <div className="ci-title">
-          <b>{channel.name}</b>
-          <span>
-            {app.server.name}
-            {app.membersReady && ` · ${plural(app.members.length, 'участник', 'участника', 'участников')}`}
-          </span>
-        </div>
-      </div>
-      )}
-
-      <div className="ci-actions">
-        {actions.map((a) => (
-          <button key={a.icon} type="button" className={'ci-action' + (a.on ? ' on' : '')} aria-pressed={a.on} onClick={a.run}>
-            <Icon name={a.icon} size={24} />
-            <span>{a.label}</span>
-          </button>
-        ))}
-        {more && (
-          <div className="ci-more glass" role="menu">
-            <button
-              role="menuitem"
-              className="m-menu-item"
-              onClick={() => {
-                close();
-                chat.setView('pinned');
-              }}
-            >
-              <Icon name="pin" />
-              <span>{t('Закреплённые')}</span>
-              {chat.pinned.length > 0 && <span className="m-menu-count">{chat.pinned.length}</span>}
-            </button>
-            <button role="menuitem" className="m-menu-item" onClick={copyName}>
-              <Icon name="copy" />
-              <span>{t('Копировать название')}</span>
-            </button>
-            {lastId != null && (
-              <button
-                role="menuitem"
-                className="m-menu-item"
-                onClick={() => {
-                  setMore(false);
-                  chat.markRead(lastId);
-                }}
-              >
-                <Icon name="check-double" />
-                <span>{t('Отметить прочитанным')}</span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
+  const attachments = <>
         <div className="ci-tabs" role="tablist">
           <SlidingSelection value={tab} />
           {TABS.map((x) => (
@@ -627,6 +544,59 @@ export function ChatInfo({
           </div>
         {list.next != null && list.items.length > 0 && <div ref={sentinel} className="ci-sentinel" />}
       </div>
+  </>;
+
+  const actionItems = <>
+        {actions.map((a) => (
+          <button key={a.icon} type="button" className={(directPeer ? 'mc-btn' : 'ci-action') + (a.on ? ' on' : '')} aria-pressed={a.on} aria-haspopup={a.icon === 'more' ? 'menu' : undefined} onClick={a.run}>
+            {a.icon === 'bell' ? <StrikeIcon name="bell" off={muted} size={24} /> : <Icon name={a.icon} size={24} />}
+            <span>{a.label}</span>
+          </button>
+        ))}
+        {more && (
+          <div className="ci-more glass" role="menu">
+            <ChatMoreItems app={app} chat={chat} channel={channel} mobile close={() => setMore(false)} onPinned={close} />
+            {friendAction?.(() => setMore(false))}
+          </div>
+        )}
+  </>;
+
+  const panel = (
+    <div
+      ref={root}
+      className={'ci' + (full ? ' ci-full' : ' ci-pop glass') + (screen != null ? ' m-full m-full-info' + screen : '') + (directPeer && screen != null ? ' direct-profile-screen' : '')}
+      // The back swipe closes the screen only where it does not switch tabs: on the first tab.
+      data-edge={tab === TABS[0].id ? '' : undefined}
+      role="dialog"
+      aria-label={t('Информация о чате')}
+    >
+      {full ? (
+        <div className={'m-head ci-head' + (screen != null ? ' pop' : '')}>
+          <button type="button" className="pill-btn glass ci-back" title={t('Назад')} aria-label={t('Назад')} onPointerDown={(e) => springPointerDown(e, e.currentTarget)} onClick={(e) => springNavigate(e, close)}>
+            <Icon name="back" size={24} />
+          </button>
+          <div className="title-pill glass ci-titlecard">
+            {!directPeer && <Icon name={channel.kind === 'voice' ? 'voice' : 'chats'} size={24} className="title-ico" />}
+            <div style={{ minWidth: 0 }}>
+              <div className="t">{directPeer ? t('Профиль') : channel.name}</div>
+              {!directPeer && <div className="s">
+                {app.server.name}
+                {app.membersReady && ` · ${plural(app.members.length, 'участник', 'участника', 'участников')}`}
+              </div>}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {full && !directPeer && <div className="ci-actions">
+        {actionItems}
+      </div>}
+
+      {directPeer ? <div className="ci-profile-scroll" ref={profileScroll}>
+        <Banner name={directPeer} />
+        <ProfileDetails app={app} name={directPeer} direct chatActions={actionItems} hideActions={hideProfileActions} onClose={close} />
+        {attachments}
+      </div> : attachments}
     </div>
   );
 

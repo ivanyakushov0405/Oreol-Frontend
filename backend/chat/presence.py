@@ -13,6 +13,7 @@ class ChatHub:
 
     def __init__(self):
         self.rooms: dict[str, list[tuple[WebSocket, str]]] = {}
+        self.direct_watchers: dict[int, set[WebSocket]] = {}
         # Sockets of phones whose page is in the background: still connected, but the user is not there.
         self.hidden: set[WebSocket] = set()
         # Users who have no socket in front right now, with a token of that absence. Any return clears it, so a timer
@@ -115,8 +116,25 @@ class ChatHub:
         for room in list(self.rooms):
             await self.send(room, payload)
 
+    async def send_direct(self, room: str, payload: dict, skip_user: int | None = None):
+        conn = db()
+        pair = conn.execute("SELECT first_id, second_id FROM direct_chats WHERE room = ?", (room,)).fetchone()
+        conn.close()
+        if pair:
+            for uid in pair:
+                if uid == skip_user:
+                    continue
+                for ws in tuple(self.direct_watchers.get(uid, ())):
+                    try:
+                        await ws.send_json({"room": room, **payload})
+                    except Exception:
+                        pass
+
     async def nudge_unread(self, room: str, message: dict | None = None):
         """Hands a new message to members of the room's server connected elsewhere: their badges, alerts and sound."""
+        if room.startswith("dm-"):
+            await self.send_direct(room, {"message": message})
+            return
         conn = db()
         names = {
             r["username"]

@@ -59,7 +59,7 @@ function withLinks(text: string, keyBase: number, paint: (start: number, end: nu
   if (last < text.length) out.push(paint(keyBase + last, keyBase + text.length));
   return out;
 }
-export function withMentions(text: string, myTag: string, search = ''): ReactNode {
+export function withMentions(text: string, myTag: string | null, search = ''): ReactNode {
   text = cleanText(text);
   const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const matches = escaped ? [...text.matchAll(new RegExp(escaped, 'giu'))] : [];
@@ -78,6 +78,7 @@ export function withMentions(text: string, myTag: string, search = ''): ReactNod
     if (at < end) parts.push(text.slice(at, end));
     return <span key={start}>{parts}</span>;
   };
+  if (myTag === null) return withLinks(text, 0, paint);
   const out: ReactNode[] = [];
   let last = 0;
   for (const m of text.matchAll(MENTION_RE)) {

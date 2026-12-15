@@ -1,6 +1,7 @@
 import type { MouseEvent } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { t } from '../../shared/i18n';
+import { readPreview, savePreview } from '../../shared/previewCache';
 import type { ServerInvitePreview } from './ServerCard';
 
 export const OPEN_SERVER_INVITE = 'oreol:open-server-invite';
@@ -8,6 +9,7 @@ export const INVITE_UNAVAILABLE = 'oreol:invite-unavailable';
 
 export function reportInviteUnavailable(path: string, message: string) {
   previews.delete(path);
+  savePreview(path, null, 0);
   window.dispatchEvent(new CustomEvent(INVITE_UNAVAILABLE, { detail: { path, message } }));
 }
 
@@ -15,7 +17,8 @@ type PreviewEntry = { until: number; result: Promise<ServerInvitePreview>; previ
 const previews = new Map<string, PreviewEntry>();
 
 export function cachedInvitePreview(path: string) {
-  const preview = previews.get(path)?.preview;
+  const entry = previews.get(path);
+  const preview = entry ? entry.preview : readPreview<ServerInvitePreview>(path);
   return preview && (!preview.expiresAt || Date.parse(preview.expiresAt) > Date.now()) ? preview : undefined;
 }
 
@@ -30,16 +33,21 @@ export function loadInvitePreview(path: string) {
   const now = Date.now();
   const cached = previews.get(path);
   if (cached && cached.until > now) return cached.result;
-  const result = api<ServerInvitePreview>(path);
-  const entry: PreviewEntry = { until: now + 20_000, result, preview: cached?.preview, failure: cached?.failure };
+  const result = api<ServerInvitePreview>(path, { priority: 'high' });
+  const entry: PreviewEntry = { until: now + 20_000, result, preview: cachedInvitePreview(path), failure: cached?.failure };
   previews.set(path, entry);
   if (previews.size > 100) previews.delete(previews.keys().next().value!);
   void result.then(
-    (preview) => { entry.preview = preview; entry.failure = undefined; },
+    (preview) => {
+      entry.preview = preview;
+      entry.failure = undefined;
+      if (previews.get(path) === entry) savePreview(path, preview, 60_000);
+    },
     (err) => {
       if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
         entry.preview = undefined;
         entry.failure = err.message;
+        if (previews.get(path) === entry) savePreview(path, null, 0);
       } else if (previews.get(path) === entry) {
         previews.delete(path);
       }

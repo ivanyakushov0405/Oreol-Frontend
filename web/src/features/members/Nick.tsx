@@ -2,12 +2,17 @@ import { createContext, useContext, type ReactNode } from 'react';
 import { useUser } from '../../shared/api';
 import { nameColor } from '../../shared/model';
 
-export const ServerNicknamesContext = createContext<ReadonlyMap<string, string>>(new Map());
+const NO_SERVER_NICKNAMES: ReadonlyMap<string, string> = new Map();
+export const ServerNicknamesContext = createContext(NO_SERVER_NICKNAMES);
 
-export function useDisplayName(name: string) {
+export function ProfileNames({ children }: { children: ReactNode }) {
+  return <ServerNicknamesContext.Provider value={NO_SERVER_NICKNAMES}>{children}</ServerNicknamesContext.Provider>;
+}
+
+export function useDisplayName(name: string, useServerNickname = true) {
   const profile = useUser(name);
   const nicknames = useContext(ServerNicknamesContext);
-  return nicknames.get(name) || profile?.displayName || name;
+  return (useServerNickname && nicknames.get(name)) || profile?.displayName || name;
 }
 
 export function Nick({ name, children }: { name: string; children?: ReactNode }) {
@@ -20,6 +25,6 @@ export function Nick({ name, children }: { name: string; children?: ReactNode })
   );
 }
 
-export function DisplayName({ name }: { name: string }) {
-  return <>{useDisplayName(name)}</>;
+export function DisplayName({ name, global }: { name: string; global?: boolean }) {
+  return <>{useDisplayName(name, !global)}</>;
 }

@@ -20,27 +20,62 @@ export function HoldButton({
 }) {
   const [holding, setHolding] = useState(false);
   const [hint, setHint] = useState(false);
+  const hintLabel = useRef<HTMLSpanElement>(null);
+  const bounce = useRef<Animation | null>(null);
   // Stays filled after firing, while the action runs; cleared when the button is enabled again (e.g. on an error).
   const [done, setDone] = useState(false);
-  const since = useRef(0);
+  const threshold = Math.min(100, ms / 2);
+  const pressed = useRef<string | null>(null);
+  const startTimer = useRef(0);
+  const finishTimer = useRef(0);
   const hintTimer = useRef(0);
-  useEffect(() => () => window.clearTimeout(hintTimer.current), []);
+  const cancel = () => {
+    pressed.current = null;
+    window.clearTimeout(startTimer.current);
+    window.clearTimeout(finishTimer.current);
+    setHolding(false);
+    setHint(false);
+  };
+  useEffect(() => () => {
+    window.clearTimeout(startTimer.current);
+    window.clearTimeout(finishTimer.current);
+    window.clearTimeout(hintTimer.current);
+  }, []);
   useEffect(() => {
-    if (disabled) setHolding(false);
+    if (disabled) cancel();
     else setDone(false);
   }, [disabled]);
-  const start = () => {
-    if (disabled || holding || done) return;
-    since.current = performance.now();
-    setHint(false);
-    setHolding(true);
+  const start = (source: string) => {
+    if (disabled || done || pressed.current !== null) return;
+    pressed.current = source;
+    window.clearTimeout(hintTimer.current);
+    startTimer.current = window.setTimeout(() => {
+      startTimer.current = 0;
+      setHint(false);
+      setHolding(true);
+    }, threshold);
+    finishTimer.current = window.setTimeout(() => {
+      cancel();
+      setDone(true);
+      onDone();
+    }, ms);
   };
-  const stop = () => {
-    if (!holding) return;
-    setHolding(false);
-    if (performance.now() - since.current < 300) {
+  const release = (source: string) => {
+    if (pressed.current !== source) return;
+    const tapped = startTimer.current !== 0;
+    cancel();
+    if (tapped) {
       setHint(true);
-      window.clearTimeout(hintTimer.current);
+      bounce.current?.cancel();
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      bounce.current = hintLabel.current?.animate(reduced ? [
+        { opacity: .65 }, { opacity: 1 },
+      ] : [
+        { transform: 'translateY(0)', easing: 'ease-out' },
+        { transform: 'translateY(-6px)', offset: .32, easing: 'ease-in' },
+        { transform: 'translateY(1px)', offset: .72, easing: 'ease-out' },
+        { transform: 'translateY(0)' },
+      ], { duration: reduced ? 150 : 340 }) ?? null;
       hintTimer.current = window.setTimeout(() => setHint(false), 1400);
     }
   };
@@ -48,41 +83,34 @@ export function HoldButton({
   const label = (
     <>
       <span className={hint ? 'hold-alt' : undefined}>{children}</span>
-      <span className={hint ? undefined : 'hold-alt'}>{t('Удерживайте')}</span>
+      <span ref={hintLabel} className={hint ? undefined : 'hold-alt'}>{t('Удерживайте')}</span>
     </>
   );
   return (
     <button
       type="button"
       className={'btn btn-hold' + (holding || done ? ' holding' : '') + (done ? ' done' : '') + (className ? ' ' + className : '')}
-      style={{ '--hold-ms': `${ms}ms` } as React.CSSProperties}
+      style={{ '--hold-ms': `${ms - threshold}ms` } as React.CSSProperties}
       disabled={disabled}
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        if (!e.isPrimary || e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        start();
+        start(String(e.pointerId));
       }}
-      onPointerUp={stop}
-      onPointerCancel={stop}
+      onPointerUp={(e) => release(String(e.pointerId))}
+      onPointerCancel={cancel}
+      onLostPointerCapture={(e) => { if (pressed.current === String(e.pointerId)) cancel(); }}
       onKeyDown={(e) => {
         if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
           e.preventDefault();
-          start();
+          start(e.key);
         }
       }}
       onKeyUp={(e) => {
-        if (e.key === ' ' || e.key === 'Enter') stop();
+        if (e.key === ' ' || e.key === 'Enter') release(e.key);
       }}
-      onBlur={stop}
+      onBlur={cancel}
       onContextMenu={(e) => e.preventDefault()}
-      onTransitionEnd={(e) => {
-        // The fill reaching the right edge is the moment the hold counts.
-        if (holding && e.propertyName === 'transform' && (e.target as HTMLElement).classList.contains('hold-fill')) {
-          setHolding(false);
-          setDone(true);
-          onDone();
-        }
-      }}
     >
       <span className="hold-fill" aria-hidden="true" />
       <span className="hold-label">{label}</span>

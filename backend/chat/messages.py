@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 
 from backend.media.attachments import MAX_PHOTOS, attachments_of, drop_attachments, media_url, purge_s3_keys
 from backend.core.config import DB_NAME
@@ -139,7 +140,7 @@ def get_message(msg_id) -> dict | None:
     return out
 
 
-def save_system_message(room: str, user: str, kind: str, ref_id: int):
+def save_system_message(room: str, user: str, kind: str, ref_id: int | None = None):
     conn = chat_conn()
     cur = conn.execute(
         "INSERT INTO messages (room, username, content, reply_to, sys) VALUES (?, ?, '', ?, ?)",
@@ -152,6 +153,18 @@ def save_system_message(room: str, user: str, kind: str, ref_id: int):
     return out
 
 
+def update_call_message(room: str, message_id: int, kind: str, duration: int | None):
+    with closing(chat_conn()) as conn, conn:
+        updated = conn.execute(
+            "UPDATE messages SET sys = ?, content = ? WHERE id = ? AND room = ? AND sys LIKE 'call-%'",
+            (kind, str(duration) if duration is not None else "", message_id, room),
+        )
+        if not updated.rowcount:
+            return None
+        row = conn.execute(f"SELECT {MSG_COLS} FROM messages WHERE id = ?", (message_id,)).fetchone()
+        return msg_json(conn, row)
+
+
 def save_message_v2(
     room: str,
     user: str,
@@ -162,11 +175,12 @@ def save_message_v2(
     owner_id: int | None = None,
     attachment_ids: list[int] | None = None,
     copy_attachments_from: int | None = None,
+    connection=None,
 ):
     """attachment_ids: the owner's uploaded, unsent files. copy_attachments_from: forwarding reuses the original's files.
     An empty message without attachments is not saved and None is returned.
     """
-    conn = chat_conn()
+    conn = connection if connection is not None else chat_conn()
     if reply_to is not None:
         ok = conn.execute("SELECT 1 FROM messages WHERE id = ? AND room = ? AND sys IS NULL", (reply_to, room)).fetchone()
         if not ok:
@@ -186,7 +200,8 @@ def save_message_v2(
         "SELECT 1 FROM attachments WHERE message_id = ?", (copy_attachments_from,)
     ).fetchone()
     if not content and not ids and not copy_from:
-        conn.close()
+        if connection is None:
+            conn.close()
         return None
     cur = conn.execute(
         "INSERT INTO messages (room, username, content, reply_to, fwd_user, fwd_ts) VALUES (?, ?, ?, ?, ?, ?)",
@@ -200,10 +215,11 @@ def save_message_v2(
             "SELECT ?, user_id, key, mime, width, height, size, position, name FROM attachments WHERE message_id = ?",
             (cur.lastrowid, copy_attachments_from),
         )
-    conn.commit()
     r = conn.execute(f"SELECT {MSG_COLS} FROM messages WHERE id = ?", (cur.lastrowid,)).fetchone()
     out = msg_json(conn, r)
-    conn.close()
+    if connection is None:
+        conn.commit()
+        conn.close()
     return out
 
 

@@ -132,13 +132,36 @@ function saveVoice(v: SavedVoice | null) {
 export const MIC_TEST_EVENT = 'oreol:mic-test';
 
 const BYE = '{"t":"bye"}';
+const LEAVE = '{"t":"leave"}';
+const voiceRoomKey = (server: string | null, channel: string | null) => JSON.stringify([server, channel]);
+
+async function voiceStep<T>(operation: Promise<T>, signal: AbortSignal, timeout: number): Promise<T> {
+  let timer: number | undefined;
+  const cancelled = new AbortController();
+  try {
+    const interrupted = new Promise<never>((_, reject) => {
+      const abort = () => reject(signal.reason);
+      if (signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true, signal: cancelled.signal });
+      timer = window.setTimeout(() => reject(new Error(t('Истекло время подключения к голосу'))), timeout);
+    });
+    return await Promise.race([operation, interrupted]);
+  } finally {
+    window.clearTimeout(timer);
+    cancelled.abort();
+  }
+}
 
 export function useVoice(user: string) {
   const roomRef = useRef<Room | null>(null);
+  const joinAttempt = useRef(0);
+  const connectingRequest = useRef<AbortController | null>(null);
+  const pendingDisconnects = useRef(new Map<string, () => Promise<void>>());
+  const explicitLeaves = useRef(new WeakMap<Room, Set<string>>());
   // Page closed or reloaded while in a channel: the server removes us unless we reconnect within ~15 s.
   useEffect(() => {
     const onHide = (e: PageTransitionEvent) => {
-      if (e.persisted || !roomRef.current || !serverRef.current) return;
+      if (e.persisted || !roomRef.current || !serverRef.current || serverRef.current.startsWith('call-')) return;
       const body = JSON.stringify({ server: serverRef.current, channel: channelRef.current });
       navigator.sendBeacon('/api/voice/leaving', new Blob([body], { type: 'text/plain' }));
       // Tell peers we are leaving: the server only removes us after ~15 s, but their leave sound should play now.
@@ -200,7 +223,11 @@ export function useVoice(user: string) {
   const refresh = useCallback(() => {
     const room = roomRef.current;
     if (!room) return;
-    const next = snapshot(room, deafRef.current, micStartingRef.current);
+    const leaving = explicitLeaves.current.get(room);
+    const next = snapshot(room, deafRef.current, micStartingRef.current).filter((peer) => {
+      const remote = room.remoteParticipants.get(peer.identity);
+      return !remote || !leaving?.has(remote.sid);
+    });
     // LiveKit events come in bursts (track subscription, metadata, speakers) while the snapshot is often unchanged;
     // a new array re-rendered the whole app for nothing.
     setPeers((prev) => (samePeers(prev, next) ? prev : next));
@@ -220,199 +247,289 @@ export function useVoice(user: string) {
   const applyVolume = useCallback((_v: number) => applyGains(), [applyGains]);
   useEffect(() => subscribePeerVolume(() => applyVolume(getAudioPrefs().outputVolume)), [applyVolume]);
 
+  const releaseRoom = useCallback((room: Room, key: string, delay = 0) => {
+    let task: Promise<void> | undefined;
+    let timer: number | undefined;
+    const finish = () => {
+      window.clearTimeout(timer);
+      if (!task) {
+        room.localParticipant.trackPublications.forEach(({ track }) => track?.stop());
+        room.remoteParticipants.forEach((participant) => participant.audioTrackPublications.forEach(({ track }) => {
+          if (!track) return;
+          audioTracks.current.delete(track as RemoteAudioTrack);
+          track.detach().forEach((el) => el.remove());
+        }));
+        let deadline: number;
+        const grace = new Promise<void>((resolve) => { deadline = window.setTimeout(resolve, 4000); });
+        task = Promise.race([room.disconnect().catch(() => undefined), grace]).finally(() => {
+          window.clearTimeout(deadline);
+          if (pendingDisconnects.current.get(key) === finish) pendingDisconnects.current.delete(key);
+          window.dispatchEvent(new Event(VOICE_LOCAL));
+        });
+      }
+      return task;
+    };
+    pendingDisconnects.current.set(key, finish);
+    if (delay) timer = window.setTimeout(() => void finish(), delay);
+    return finish;
+  }, []);
+
   const join = useCallback(async (serverId: string, channelRoom: string, resumeFrom?: number) => {
     const prev = roomRef.current;
-    if (prev) {
-      if (channelRef.current === channelRoom) return;
-      roomRef.current = null;
+    if (serverRef.current === serverId && channelRef.current === channelRoom) return;
+    const attempt = ++joinAttempt.current;
+    connectingRequest.current?.abort();
+    roomRef.current = null;
+    if (prev) releaseRoom(prev, voiceRoomKey(serverRef.current, channelRef.current));
+    const target = voiceRoomKey(serverId, channelRoom);
+    // A different room can connect while the old room finishes its network teardown.
+    for (const [key, disconnect] of pendingDisconnects.current) {
+      if (key !== target) void disconnect();
     }
+    micStartingRef.current = false;
+    setReconnecting(false);
+    setPeers([]);
+    if (serverId.startsWith('call-')) saveVoice(null);
     setWhere(serverId, channelRoom);
     setError(null);
     setState('connecting');
-    try {
-      if (prev) {
-        await prev.disconnect();
-        if (channelRef.current !== channelRoom) return;
-      }
-      const res = await fetch('/api/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ server: serverId, channel: channelRoom, device: IS_MOBILE_DEVICE ? 'mobile' : 'desktop' }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ? serverText(data.error) : t('Не удалось получить токен'));
+    await pendingDisconnects.current.get(target)?.();
+    for (let retry = 0; retry <= 1; retry++) {
+      if (joinAttempt.current !== attempt) return;
+      const request = new AbortController();
+      connectingRequest.current = request;
+      let retryable = true;
+      try {
+        const response = fetch('/api/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ server: serverId, channel: channelRoom, device: IS_MOBILE_DEVICE ? 'mobile' : 'desktop' }),
+          signal: request.signal,
+        }).then(async (res) => {
+          const data = await res.json();
+          if (!res.ok) {
+            retryable = res.status >= 500 && res.status !== 503;
+            throw new Error(data.error ? serverText(data.error) : t('Не удалось получить токен'));
+          }
+          return data;
+        });
+        const data = await voiceStep(response, request.signal, 8000);
 
-      const room = new Room({
-        // Remote camera quality follows the tile's real pixels: on iPhone one CSS pixel is 3 device pixels,
-        // and sizing by CSS pixels delivered a layer three times smaller and a blurry picture.
-        adaptiveStream: { pixelDensity: 'screen' },
-        dynacast: true,
-        audioCaptureDefaults: micOptions(),
-        // Own camera at 720p 30 fps (without an explicit size phones often captured 640x480).
-        videoCaptureDefaults: { resolution: VideoPresets.h720.resolution, ...(getAudioPrefs().videoId ? { deviceId: getAudioPrefs().videoId } : {}) },
-        audioOutput: getAudioPrefs().outputId ? { deviceId: getAudioPrefs().outputId } : undefined,
-        publishDefaults: {
-          dtx: false,
-          red: true,
-          videoEncoding: { maxBitrate: 2_000_000, maxFramerate: 30 },
-          videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
-          // A muted microphone is really released on phones: iOS otherwise kept recording (the indicator stayed on)
-          // and played its mic-off sound every time the app went to the background. Not on desktop: there a Bluetooth
-          // headset would switch profiles (and sound) on every mute.
-          stopMicTrackOnMute: IS_MOBILE_DEVICE,
-        },
-        webAudioMix: true,
-        // A reload must not drop us from the channel, so no "leave" is sent when the page unloads.
-        // After reload we join with the same identity: LiveKit replaces the old connection and others see no leave/join.
-        // If the tab is closed for good, the server removes the participant on timeout.
-        disconnectOnPageLeave: false,
-      });
-      roomRef.current = room;
-      const events = [
-        RoomEvent.ParticipantConnected,
-        RoomEvent.ParticipantDisconnected,
-        RoomEvent.ActiveSpeakersChanged,
-        RoomEvent.TrackPublished,
-        RoomEvent.TrackUnpublished,
-        RoomEvent.TrackSubscribed,
-        RoomEvent.TrackUnsubscribed,
-        RoomEvent.TrackMuted,
-        RoomEvent.TrackUnmuted,
-        RoomEvent.LocalTrackPublished,
-        RoomEvent.LocalTrackUnpublished,
-        RoomEvent.ParticipantMetadataChanged,
-      ] as const;
-      events.forEach((ev) => room.on(ev, refresh));
-      // Peer join/leave sounds. A peer reloading means the same identity reconnects
-      // (leave and join almost at once); such pairs stay silent.
-      const leaveTimers = new Map<string, number>();
-      // Peers already announced as gone (via the "bye" signal) do not sound again when the server removes them later.
-      const announced = new Set<string>();
-      const leaveSoon = (who: string, ms: number) => {
-        window.clearTimeout(leaveTimers.get(who));
-        leaveTimers.set(
-          who,
-          window.setTimeout(() => {
-            leaveTimers.delete(who);
-            announced.add(who);
-            playSound('peer-leave');
-          }, ms),
-        );
-      };
-      room.on(RoomEvent.ParticipantConnected, (p: Participant) => {
-        const t = leaveTimers.get(p.identity);
-        if (t != null) {
-          window.clearTimeout(t);
-          leaveTimers.delete(p.identity);
-          return;
+        if (joinAttempt.current !== attempt) return;
+        const room = new Room({
+          // Remote camera quality follows the tile's real pixels: on iPhone one CSS pixel is 3 device pixels,
+          // and sizing by CSS pixels delivered a layer three times smaller and a blurry picture.
+          adaptiveStream: { pixelDensity: 'screen' },
+          dynacast: true,
+          audioCaptureDefaults: micOptions(),
+          // Own camera at 720p 30 fps (without an explicit size phones often captured 640x480).
+          videoCaptureDefaults: { resolution: VideoPresets.h720.resolution, ...(getAudioPrefs().videoId ? { deviceId: getAudioPrefs().videoId } : {}) },
+          audioOutput: getAudioPrefs().outputId ? { deviceId: getAudioPrefs().outputId } : undefined,
+          publishDefaults: {
+            dtx: false,
+            red: true,
+            videoEncoding: { maxBitrate: 2_000_000, maxFramerate: 30 },
+            videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
+            // A muted microphone is really released on phones: iOS otherwise kept recording (the indicator stayed on)
+            // and played its mic-off sound every time the app went to the background. Not on desktop: there a Bluetooth
+            // headset would switch profiles (and sound) on every mute.
+            stopMicTrackOnMute: IS_MOBILE_DEVICE,
+          },
+          webAudioMix: true,
+          // A reload must not drop us from the channel, so no "leave" is sent when the page unloads.
+          // After reload we join with the same identity: LiveKit replaces the old connection and others see no leave/join.
+          // If the tab is closed for good, the server removes the participant on timeout.
+          disconnectOnPageLeave: false,
+        });
+        roomRef.current = room;
+        let established = false;
+        const events = [
+          RoomEvent.ParticipantConnected,
+          RoomEvent.ParticipantDisconnected,
+          RoomEvent.ActiveSpeakersChanged,
+          RoomEvent.TrackPublished,
+          RoomEvent.TrackUnpublished,
+          RoomEvent.TrackSubscribed,
+          RoomEvent.TrackUnsubscribed,
+          RoomEvent.TrackMuted,
+          RoomEvent.TrackUnmuted,
+          RoomEvent.LocalTrackPublished,
+          RoomEvent.LocalTrackUnpublished,
+          RoomEvent.ParticipantMetadataChanged,
+        ] as const;
+        events.forEach((ev) => room.on(ev, refresh));
+        // Peer join/leave sounds. A peer reloading means the same identity reconnects
+        // (leave and join almost at once); such pairs stay silent.
+        const leaveTimers = new Map<string, number>();
+        // Peers already announced as gone (via the "bye" signal) do not sound again when the server removes them later.
+        const announced = new Set<string>();
+        const leaving = new Set<string>();
+        explicitLeaves.current.set(room, leaving);
+        const leaveSoon = (who: string, ms: number) => {
+          window.clearTimeout(leaveTimers.get(who));
+          leaveTimers.set(
+            who,
+            window.setTimeout(() => {
+              leaveTimers.delete(who);
+              announced.add(who);
+              playSound('peer-leave');
+            }, ms),
+          );
+        };
+        room.on(RoomEvent.ParticipantConnected, (p: Participant) => {
+          if (leaving.delete(p.sid)) refresh();
+          const t = leaveTimers.get(p.identity);
+          if (t != null) {
+            window.clearTimeout(t);
+            leaveTimers.delete(p.identity);
+            return;
+          }
+          announced.delete(p.identity); // Left (sound played) and came back: a new join.
+          playSound('peer-join');
+        });
+        room.on(RoomEvent.ParticipantDisconnected, (p: Participant) => {
+          leaving.delete(p.sid);
+          if (room.remoteParticipants.has(p.identity)) return;
+          if (announced.delete(p.identity)) return;
+          // A short pause only to keep reloads silent (leave and join almost at once).
+          leaveSoon(p.identity, 700);
+        });
+        // A peer closed or reloaded the page: wait a little, and play the leave sound if they do not return.
+        room.on(RoomEvent.DataReceived, (data: Uint8Array, who?: Participant) => {
+          if (!who) return;
+          const signal = new TextDecoder().decode(data);
+          if (signal === BYE) {
+            leaveSoon(who.identity, 2500);
+          } else if (signal === LEAVE && !leaving.has(who.sid)) {
+            leaving.add(who.sid);
+            window.clearTimeout(leaveTimers.get(who.identity));
+            leaveTimers.delete(who.identity);
+            if (!announced.has(who.identity)) playSound('peer-leave');
+            announced.add(who.identity);
+            refresh();
+          }
+        });
+        room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub: RemoteTrackPublication, who: Participant) => {
+          if (roomRef.current === room && track.kind === Track.Kind.Audio) {
+            const el = track.attach();
+            (el as HTMLAudioElement).dataset.peer = who.identity;
+            audioBox.current?.appendChild(el);
+            audioTracks.current.set(track as RemoteAudioTrack, who.identity);
+            (track as RemoteAudioTrack).setVolume(gainFor(who.identity));
+          }
+        });
+        room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
+          audioTracks.current.delete(track as RemoteAudioTrack);
+          track.detach().forEach((el) => el.remove());
+        });
+        room.on(RoomEvent.ConnectionQualityChanged, (q: ConnectionQuality, p: Participant) => {
+          if (roomRef.current === room && p === room.localParticipant) setQuality(toQuality(q));
+        });
+        room.on(RoomEvent.Reconnecting, () => {
+          if (roomRef.current !== room) return;
+          setQuality('bad');
+          setReconnecting(true);
+        });
+        room.on(RoomEvent.Reconnected, () => {
+          if (roomRef.current !== room) return;
+          setQuality('good');
+          setReconnecting(false);
+          refresh();
+        });
+        room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
+          if (roomRef.current !== room || !established) return;
+          // Closing or reloading the tab is CLIENT_INITIATED: keep the record to rejoin voice.
+          // Kicked by the server or the connection did not recover: forget it.
+          if (reason !== DisconnectReason.CLIENT_INITIATED) saveVoice(null);
+          roomRef.current = null;
+          micStartingRef.current = false;
+          setWhere(null, null);
+          setState('idle');
+          setReconnecting(false);
+          setPeers([]);
+          setStartedAt(null);
+        });
+        room.on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
+          pub.track?.detach();
+        });
+
+        micStartingRef.current = micWantedRef.current;
+        try {
+          const connection = room.connect(data.url, data.token, { websocketTimeout: 6000, peerConnectionTimeout: 8000 });
+          void connection.then(() => {
+            if (request.signal.aborted && roomRef.current !== room) void room.disconnect().catch(() => undefined);
+          }, () => undefined);
+          await voiceStep(connection, request.signal, 14_000);
+        } catch (err) {
+          if (joinAttempt.current !== attempt) return;
+          console.error('LiveKit connect failed', data.url, err);
+          const why = err instanceof Error ? err.message : String(err);
+          throw new Error(t('Не удалось подключиться к голосу ({0}): {1}', { 0: data.url, 1: why }));
         }
-        announced.delete(p.identity); // Left (sound played) and came back: a new join.
-        playSound('peer-join');
-      });
-      room.on(RoomEvent.ParticipantDisconnected, (p: Participant) => {
-        if (room.remoteParticipants.has(p.identity)) return;
-        if (announced.delete(p.identity)) return;
-        // A short pause only to keep reloads silent (leave and join almost at once).
-        leaveSoon(p.identity, 700);
-      });
-      // A peer closed or reloaded the page: wait a little, and play the leave sound if they do not return.
-      room.on(RoomEvent.DataReceived, (data: Uint8Array, who?: Participant) => {
-        if (!who || new TextDecoder().decode(data) !== BYE) return;
-        leaveSoon(who.identity, 2500);
-      });
-      room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub: RemoteTrackPublication, who: Participant) => {
-        if (track.kind === Track.Kind.Audio) {
-          const el = track.attach();
-          (el as HTMLAudioElement).dataset.peer = who.identity;
-          audioBox.current?.appendChild(el);
-          audioTracks.current.set(track as RemoteAudioTrack, who.identity);
-          (track as RemoteAudioTrack).setVolume(gainFor(who.identity));
-        }
-      });
-      room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
-        audioTracks.current.delete(track as RemoteAudioTrack);
-        track.detach().forEach((el) => el.remove());
-      });
-      room.on(RoomEvent.ConnectionQualityChanged, (q: ConnectionQuality, p: Participant) => {
-        if (p === room.localParticipant) setQuality(toQuality(q));
-      });
-      room.on(RoomEvent.Reconnecting, () => {
-        setQuality('bad');
-        setReconnecting(true);
-      });
-      room.on(RoomEvent.Reconnected, () => {
-        setQuality('good');
-        setReconnecting(false);
-      });
-      room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
         if (roomRef.current !== room) return;
-        // Closing or reloading the tab is CLIENT_INITIATED: keep the record to rejoin voice.
-        // Kicked by the server or the connection did not recover: forget it.
-        if (reason !== DisconnectReason.CLIENT_INITIATED) saveVoice(null);
+        established = true;
+        if (deafRef.current) {
+          void room.localParticipant.setMetadata(JSON.stringify({ deafened: true })).catch(() => undefined);
+        }
+        // The room is connected even while permissions or playback are waiting for user input.
+        void (async () => {
+          try {
+            if (micWantedRef.current) await room.localParticipant.setMicrophoneEnabled(true, micOptions());
+            if (roomRef.current !== room) return;
+            if (!micWantedRef.current && room.localParticipant.isMicrophoneEnabled) await room.localParticipant.setMicrophoneEnabled(false);
+          } catch {
+            if (roomRef.current === room) setError(t('Нет доступа к микрофону, вы в канале без звука'));
+          } finally {
+            if (roomRef.current === room) {
+              micStartingRef.current = false;
+              refresh();
+            }
+          }
+        })();
+        void room.startAudio().catch(() => undefined);
+        // After reload the browser may block audio until a gesture; resume on the first click or tap.
+        if (!room.canPlaybackAudio) {
+          const input = new AbortController();
+          const unlock = () => {
+            input.abort();
+            if (roomRef.current === room) void room.startAudio().catch(() => undefined);
+          };
+          room.once(RoomEvent.Disconnected, () => input.abort());
+          window.addEventListener('pointerdown', unlock, { signal: input.signal });
+          window.addEventListener('keydown', unlock, { signal: input.signal });
+        }
+        const started = resumeFrom ?? Date.now();
+        setState('connected');
+        setStartedAt(started);
+        if (!serverId.startsWith('call-')) saveVoice({ server: serverId, channel: channelRoom, startedAt: started });
+        if (resumeFrom == null) playSound('join');
+        refresh();
+        return;
+      } catch (e) {
+        if (joinAttempt.current !== attempt) return;
+        request.abort();
+        const failedRoom = roomRef.current;
         roomRef.current = null;
+        const teardown = failedRoom ? releaseRoom(failedRoom, target)() : undefined;
+        micStartingRef.current = false;
+        if (retryable && retry === 0) {
+          if (teardown) await teardown;
+          continue;
+        }
         setWhere(null, null);
         setState('idle');
-        setReconnecting(false);
-        setPeers([]);
-        setStartedAt(null);
-      });
-      room.on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
-        pub.track?.detach();
-      });
-
-      micStartingRef.current = micWantedRef.current;
-      try {
-        await room.connect(data.url, data.token);
-      } catch (err) {
-        console.error('LiveKit connect failed', data.url, err);
-        const why = err instanceof Error ? err.message : String(err);
-        throw new Error(t('Не удалось подключиться к голосу ({0}): {1}', { 0: data.url, 1: why }));
-      }
-      if (deafRef.current) {
-        void room.localParticipant.setMetadata(JSON.stringify({ deafened: true })).catch(() => undefined);
-      }
-      try {
-        if (micWantedRef.current) await room.localParticipant.setMicrophoneEnabled(true, micOptions());
-        // Turned off while it was starting.
-        if (!micWantedRef.current && room.localParticipant.isMicrophoneEnabled) await room.localParticipant.setMicrophoneEnabled(false);
-      } catch {
-        setError(t('Нет доступа к микрофону, вы в канале без звука'));
+        saveVoice(null);
+        setError(e instanceof Error ? e.message : t('Ошибка подключения к голосу'));
       } finally {
-        micStartingRef.current = false;
-        refresh();
+        if (connectingRequest.current === request) connectingRequest.current = null;
       }
-      await room.startAudio().catch(() => undefined);
-      // After reload the browser may block audio until a gesture; resume on the first click or tap.
-      if (!room.canPlaybackAudio) {
-        const unlock = () => void room.startAudio().catch(() => undefined);
-        window.addEventListener('pointerdown', unlock, { once: true });
-        window.addEventListener('keydown', unlock, { once: true });
-      }
-      if (roomRef.current !== room) {
-        void room.disconnect();
-        return;
-      }
-      const started = resumeFrom ?? Date.now();
-      setState('connected');
-      setStartedAt(started);
-      saveVoice({ server: serverId, channel: channelRoom, startedAt: started });
-      if (resumeFrom == null) playSound('join');
-      refresh();
-    } catch (e) {
-      if (channelRef.current !== channelRoom) return;
-      roomRef.current?.disconnect();
-      roomRef.current = null;
-      setWhere(null, null);
-      setState('idle');
-      saveVoice(null);
-      setError(e instanceof Error ? e.message : t('Ошибка подключения к голосу'));
     }
-  }, [user, refresh]);
+  }, [user, refresh, releaseRoom]);
 
   // While in voice, mark the tab alive: after a reload this mark brings us back to voice,
   // but not if the tab was closed and reopened more than a minute later.
   useEffect(() => {
-    if (state !== 'connected' || !server || !channel || startedAt == null) return;
+    if (state !== 'connected' || !server || server.startsWith('call-') || !channel || startedAt == null) return;
     const mark = () => channelRef.current === channel && roomRef.current && saveVoice({ server, channel, startedAt });
     mark();
     const id = window.setInterval(mark, 15_000);
@@ -426,6 +543,9 @@ export function useVoice(user: string) {
   }, [state, server, channel, startedAt]);
 
   const leave = useCallback(() => {
+    ++joinAttempt.current;
+    connectingRequest.current?.abort();
+    micStartingRef.current = false;
     saveVoice(null);
     if (!roomRef.current) {
       setState('idle');
@@ -433,24 +553,26 @@ export function useVoice(user: string) {
     }
     const room = roomRef.current;
     if (!room) return;
+    const key = voiceRoomKey(serverRef.current, channelRef.current);
     // Play the leave sound first and disconnect when it ends: on iPhone stopping the microphone
     // switches the phone's audio route and cut the sound. The UI leaves immediately.
     const connected = room.state === 'connected';
-    if (connected) playSound('leave');
+    if (connected) {
+      playSound('leave');
+      void room.localParticipant.publishData(new TextEncoder().encode(LEAVE), { reliable: true }).catch(() => undefined);
+    }
     roomRef.current = null;
     setWhere(null, null);
     setState('idle');
     setReconnecting(false);
     setPeers([]);
     setStartedAt(null);
-    if (!connected) return void room.disconnect();
+    if (!connected) return void releaseRoom(room, key)();
     // Peers can no longer hear us or be heard, though the connection lives until the sound ends.
     audioTracks.current.forEach((_who, t) => t.setVolume(0));
     room.localParticipant.getTrackPublication(Track.Source.Microphone)?.mute().catch(() => undefined);
-    window.setTimeout(() => {
-      void room.disconnect().finally(() => window.dispatchEvent(new Event(VOICE_LOCAL)));
-    }, 650);
-  }, []);
+    releaseRoom(room, key, 650);
+  }, [releaseRoom]);
 
   const toggleMic = useCallback(async () => {
     const room = roomRef.current;
@@ -554,23 +676,27 @@ export function useVoice(user: string) {
   const toggleScreen = useCallback(async () => {
     const room = roomRef.current;
     if (!room) return;
+    const next = !room.localParticipant.isScreenShareEnabled;
+    if (next && !navigator.mediaDevices?.getDisplayMedia) {
+      setError(t('Этот браузер не поддерживает демонстрацию экрана'));
+      return;
+    }
     try {
-      const next = !room.localParticipant.isScreenShareEnabled;
       await room.localParticipant.setScreenShareEnabled(next, { audio: true });
       if (room.localParticipant.isScreenShareEnabled === next) playSound(next ? 'share-on' : 'share-off');
     } catch {
-      /* user cancelled the screen picker */
+      setError(t('Не удалось переключить демонстрацию экрана'));
     }
     refresh();
   }, [refresh]);
 
   // Joined or left voice: tell everyone through the chat socket so their lists update without delay.
-  const wasIn = useRef(false);
+  const announcedRoom = useRef<string | null>(null);
   useEffect(() => {
-    const inNow = state === 'connected';
-    if (inNow !== wasIn.current) window.dispatchEvent(new Event(VOICE_LOCAL));
-    wasIn.current = inNow;
-  }, [state]);
+    const activeRoom = state === 'connected' && server && channel ? JSON.stringify([server, channel]) : null;
+    if (activeRoom !== announcedRoom.current) window.dispatchEvent(new Event(VOICE_LOCAL));
+    announcedRoom.current = activeRoom;
+  }, [state, server, channel]);
 
   // Ping to LiveKit: RTT of the active ICE candidate pair (fallback: signalling RTT).
   useEffect(() => {
@@ -665,7 +791,14 @@ export function useVoice(user: string) {
     };
   }, [state]);
 
-  useEffect(() => () => roomRef.current?.disconnect() as unknown as void, []);
+  useEffect(() => () => {
+    ++joinAttempt.current;
+    connectingRequest.current?.abort();
+    const room = roomRef.current;
+    roomRef.current = null;
+    if (room) void room.disconnect().catch(() => undefined);
+    for (const disconnect of pendingDisconnects.current.values()) void disconnect();
+  }, []);
 
   const local = peers.find((p) => p.isLocal);
   return {
@@ -688,6 +821,7 @@ export function useVoice(user: string) {
     rtt,
     join,
     leave,
+    leaveIfCurrent: (id: string) => { if (serverRef.current === id) leave(); },
     toggleMic,
     toggleDeafen,
     toggleCamera,
@@ -706,22 +840,31 @@ const NO_ROSTER: Roster = {};
 const rosterCache = new Map<string, Roster>();
 const sameRoster = (a: Roster | undefined, b: Roster) => !!a && JSON.stringify(a) === JSON.stringify(b);
 
-async function fetchRoster(server: string): Promise<{ rooms: Roster; count: number }> {
-  const r = await fetch(`/api/voice/participants?server=${encodeURIComponent(server)}`);
-  const d = await r.json();
-  const rooms: Roster = d.rooms ?? {};
-  if (!sameRoster(rosterCache.get(server), rooms)) rosterCache.set(server, rooms);
-  return { rooms, count: (d.participants ?? []).length };
+async function fetchRoster(server: string): Promise<Roster> {
+  const request = new AbortController();
+  try {
+    const response = fetch(`/api/voice/participants?server=${encodeURIComponent(server)}`, { signal: request.signal })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`Voice roster request failed: ${r.status}`);
+        return (await r.json()).rooms as Roster | undefined;
+      });
+    const rooms = await voiceStep(response, request.signal, 8000) ?? NO_ROSTER;
+    if (!sameRoster(rosterCache.get(server), rooms)) rosterCache.set(server, rooms);
+    return rooms;
+  } finally {
+    request.abort();
+  }
 }
 
 /** Rosters of the server's voice channels, polled; the channel we are live in is taken from LiveKit by the caller. */
 export function useVoiceRoster(server: string): Roster {
   const [list, setList] = useState<{ server: string; rooms: Roster } | null>(null);
   useEffect(() => {
+    if (!server) return;
     let alive = true;
     const load = async () => {
       try {
-        const { rooms } = await fetchRoster(server);
+        const rooms = await fetchRoster(server);
         // Same roster, same object: otherwise the whole app re-rendered on every poll.
         if (alive) setList((prev) => (prev && prev.server === server && sameRoster(prev.rooms, rooms) ? prev : { server, rooms }));
       } catch {
@@ -737,6 +880,7 @@ export function useVoiceRoster(server: string): Roster {
       again = window.setTimeout(() => void load(), 900);
     };
     window.addEventListener(VOICE_CHANGED, onVoice);
+    window.addEventListener(VOICE_LOCAL, onVoice);
     const id = window.setInterval(() => document.visibilityState === 'visible' && load(), 1500);
     const onVis = () => document.visibilityState === 'visible' && load();
     document.addEventListener('visibilitychange', onVis);
@@ -745,6 +889,7 @@ export function useVoiceRoster(server: string): Roster {
       window.clearInterval(id);
       window.clearTimeout(again);
       window.removeEventListener(VOICE_CHANGED, onVoice);
+      window.removeEventListener(VOICE_LOCAL, onVoice);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [server]);
@@ -753,23 +898,21 @@ export function useVoiceRoster(server: string): Roster {
 }
 
 /** People in voice per server (all its voice channels), for the server icons. */
-export function useVoiceCounts(servers: string[]) {
-  const [counts, setCounts] = useState<Record<string, number>>({});
+export function useVoiceServerRosters(servers: string[]) {
+  const [rosters, setRosters] = useState<Record<string, Roster>>({});
   const key = servers.join(',');
   useEffect(() => {
+    if (!key) return;
     let alive = true;
-    const load = async () => {
-      const entries = await Promise.all(
-        key.split(',').map(async (s) => {
-          try {
-            return [s, (await fetchRoster(s)).count] as const;
-          } catch {
-            return [s, 0] as const;
-          }
-        }),
-      );
-      const next = Object.fromEntries(entries);
-      if (alive) setCounts((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    const pending = new Set<string>();
+    const load = () => {
+      for (const server of key.split(',')) {
+        if (pending.has(server)) continue;
+        pending.add(server);
+        void fetchRoster(server).then((rooms) => {
+          if (alive) setRosters((prev) => sameRoster(prev[server], rooms) ? prev : { ...prev, [server]: rooms });
+        }).catch(() => undefined).finally(() => pending.delete(server));
+      }
     };
     void load();
     const id = window.setInterval(() => document.visibilityState === 'visible' && load(), 3000);
@@ -780,15 +923,29 @@ export function useVoiceCounts(servers: string[]) {
       again = window.setTimeout(() => void load(), 900);
     };
     window.addEventListener(VOICE_CHANGED, onVoice);
+    window.addEventListener(VOICE_LOCAL, onVoice);
     return () => {
       alive = false;
       window.clearInterval(id);
       window.clearTimeout(again);
       window.removeEventListener(VOICE_CHANGED, onVoice);
+      window.removeEventListener(VOICE_LOCAL, onVoice);
     };
   }, [key]);
-  return counts;
+  return rosters;
 }
 
-/** Last known roster of one voice channel, from the poll cache. */
-export const cachedRoster = (server: string, room: string) => rosterCache.get(server)?.[room];
+export function voiceBadgeCount(server: string, roster: Roster | undefined, me: string,
+  voice: Pick<VoiceApi, 'state' | 'server' | 'channel' | 'peers'>) {
+  const liveRoom = voice.state === 'connected' && voice.server === server ? voice.channel : null;
+  const people = new Set<string>();
+  for (const [room, peers] of Object.entries(roster ?? {})) {
+    if (room === liveRoom) continue;
+    for (const { identity } of peers) if (identity !== me) people.add(identity);
+  }
+  if (liveRoom) {
+    people.add(me);
+    for (const { identity } of voice.peers) people.add(identity);
+  }
+  return people.size;
+}

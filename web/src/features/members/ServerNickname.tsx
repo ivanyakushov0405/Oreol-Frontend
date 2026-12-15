@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AppState } from '../../app/useAppState';
 import { api } from '../../shared/api';
 import { t } from '../../shared/i18n';
@@ -12,11 +12,18 @@ export function ServerNicknameForm({ app, serverId, initial, onClose, inline = f
   onClose: () => void;
   inline?: boolean;
 }) {
-  const [value, setValue] = useState(initial);
+  const [value, setValue] = useState(initial === '' ? app.me.displayName : initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const original = useRef(initial);
   const input = useRef<HTMLInputElement>(null);
+  const displayName = app.me.displayName;
+  const ready = value !== undefined;
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (!ready || !field || !field.value) return;
+    field.select();
+  }, [ready]);
   const savingNow = useRef(false);
   const cancelled = useRef(false);
   const path = `/api/servers/${encodeURIComponent(serverId)}/nickname`;
@@ -27,16 +34,16 @@ export function ServerNicknameForm({ app, serverId, initial, onClose, inline = f
       ({ nickname }) => {
         if (!active) return;
         original.current = nickname;
-        setValue(nickname);
+        setValue(nickname || displayName);
       },
       (err: Error) => { if (active) setError(err.message); },
     );
     return () => { active = false; };
-  }, [initial, path]);
+  }, [initial, path, displayName]);
   const save = async () => {
     if (savingNow.current || cancelled.current) return;
     const nicknameDraft = inline ? value?.trim().replace(/\s+/g, ' ') : value;
-    if (inline && (!nicknameDraft || nicknameDraft === original.current)) {
+    if ((original.current === '' && nicknameDraft === displayName) || (inline && (!nicknameDraft || nicknameDraft === original.current))) {
       cancelled.current = true;
       onClose();
       return;

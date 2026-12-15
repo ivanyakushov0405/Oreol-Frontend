@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import type { Status } from './model';
 import { serverText, t } from './i18n';
+import { clearSavedPreviews } from './previewCache';
+import { loadingPreviewDelay, slowLoadingPreview } from './loadingPreview';
 
 export interface PublicUser {
   username: string;
@@ -39,6 +41,7 @@ export function hasSession(): boolean {
 }
 
 export function setSession(on: boolean) {
+  if (!on) clearSavedPreviews();
   try {
     if (on) localStorage.setItem(LS_AUTH, '1');
     else localStorage.removeItem(LS_AUTH);
@@ -70,7 +73,7 @@ export class ApiError extends Error {
 /** Window event: the server no longer accepts the session (signed out elsewhere or account deleted). */
 export const SESSION_EXPIRED = 'oreol:session-expired';
 
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; priority?: RequestPriority } = {}): Promise<T> {
   const headers: Record<string, string> = {};
   const legacy = legacyToken();
   if (legacy) headers.Authorization = `Bearer ${legacy}`;
@@ -86,11 +89,14 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   }
   let res: Response;
   try {
-    res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body });
+    res = await fetch(path, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body, priority: opts.priority });
   } catch {
     throw new ApiError(t('Нет связи с сервером'), 0);
   }
   const data = await res.json().catch(() => ({}));
+  if (slowLoadingPreview && (opts.method ?? (body ? 'POST' : 'GET')) === 'GET') {
+    await loadingPreviewDelay();
+  }
   if (res.status === 401 && hasSession()) window.dispatchEvent(new Event(SESSION_EXPIRED));
   if (!res.ok) {
     const fields: Record<string, string> = {};

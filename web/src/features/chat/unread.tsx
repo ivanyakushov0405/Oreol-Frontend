@@ -36,7 +36,7 @@ export function serverUnreadCount(app: AppState, server: AppState['server'], mut
 export function roomUnread(app: AppState, chat: AppState['lobby'] | null, room: string) {
   const own = !!chat && chat.room === room;
   const n = own ? unreadCount(chat.messages, chat.myRead, app.name) : 0;
-  const at = own ? unreadMentions(chat.messages, chat.myRead, app.name) : 0;
+  const at = own && !room.startsWith('dm-') ? unreadMentions(chat.messages, chat.myRead, app.name) : 0;
   if (own && chat.synced) return { n, at };
   // The summary lists every room: before the sync it wins over the cached chat, whose read mark may be old
   // (counting from the cache flashed a badge on the server icon right after a switch).

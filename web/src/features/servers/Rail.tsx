@@ -1,15 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { AppState } from '../../app/useAppState';
-import { paths } from '../../app/router';
+import { DirectCallBadge, DirectUnreadBadge, inviteFriends } from '../chat/DirectChats';
 import { Icon, LogoPeople } from '../../shared/icons';
 import { serverBackground, type ServerId } from '../../shared/model';
-import { cachedRoster, useVoiceCounts } from '../voice/useVoice';
+import { useVoiceServerRosters, voiceBadgeCount } from '../voice/useVoice';
 import { t } from '../../shared/i18n';
 import { serverUnreadCount, UnreadBadge } from '../chat/unread';
 import { serverMuteKey, setMuted, useMutedRooms } from '../notifications/mute';
 import { LeaveServerDialog } from '../settings/ServerSettings';
-import { canOpenServerSection } from '../settings/nav';
 import { savedServerOrder, saveServerOrder, sortServers } from './serverOrder';
 
 const EDGE_FADE = 12;
@@ -33,7 +32,7 @@ export function Rail({
 }) {
   const inVoice = app.voice.state === 'connected';
   const mutedRooms = useMutedRooms();
-  const counts = useVoiceCounts(app.servers.map((s) => s.id));
+  const rosters = useVoiceServerRosters(app.servers.map((s) => s.id));
   const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(null);
   const [menu, setMenu] = useState<{ id: ServerId; x: number; y: number; focus?: DOMRect } | null>(null);
   const [leaveServer, setLeaveServer] = useState<AppState['server'] | null>(null);
@@ -199,8 +198,10 @@ export function Rail({
     <nav className="rail glass">
       {!noHome && (
         <>
-          <button className={'rail-home' + (home ? ' on' : '')} aria-label={t('Личные сообщения')} onClick={onHome} {...hover(t('Личные сообщения'))}>
+          <button className={'rail-home' + (home ? ' on' : '')} aria-label={t('Чаты')} onClick={onHome} {...hover(t('Чаты'))}>
             <LogoPeople size={30} />
+            <DirectCallBadge />
+            <DirectUnreadBadge />
           </button>
           <div className="rail-sep" />
         </>
@@ -210,9 +211,7 @@ export function Rail({
         setTip(null);
       }}>
       {servers.map((s) => {
-        // Our own channel counts live from LiveKit, the server's other voice channels from the poll.
-        const mine = inVoice && app.voice.server === s.id && app.voice.channel;
-        const n = mine ? (counts[s.id] ?? 0) - (cachedRoster(s.id, mine)?.length ?? 0) + app.voice.peers.length : counts[s.id] ?? 0;
+        const n = voiceBadgeCount(s.id, rosters[s.id], app.name, app.voice);
         return (
         <button
           key={s.id}
@@ -271,10 +270,9 @@ export function Rail({
         <div ref={menuRef} className={'rail-tip' + (menuServer ? ' rail-menu' : '')} style={{ left: popup.x, top: popup.y }}>
           <div className="rail-tip-title">{popup.text}</div>
           {menuServer && <div className="rail-menu-reveal"><div className="rail-menu-items" role="menu" aria-label={menuServer.name}>
-          {canOpenServerSection('invites', menuServer, app.me.id) && <button type="button" role="menuitem" onClick={() => {
+          {menuServer.private === false && <button type="button" role="menuitem" onClick={() => {
             setMenu(null);
-            history.pushState({ prev: location.pathname }, '', paths.serverSettings(menuServer.id, 'invites'));
-            window.dispatchEvent(new PopStateEvent('popstate'));
+            inviteFriends(menuServer.id);
           }}><Icon name="plus" size={16} />{t('Пригласить друзей')}</button>}
           <button type="button" role="menuitem" onClick={() => {
             setMenu(null);

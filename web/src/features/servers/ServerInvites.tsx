@@ -1,3 +1,4 @@
+import { inviteFriends } from '../chat/DirectChats';
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../shared/api';
@@ -253,6 +254,9 @@ export function ServerInvites({ serverId }: { serverId: string }) {
           {copyButton(new URL(paths.server(serverId), location.origin).href)}
         </div>
         <span className="field-hint">{t('Без срока действия')}</span>
+        <button className="btn btn-secondary" onClick={() => inviteFriends(serverId)}>
+          <Icon name="mail" size={18} />{t('Пригласить друзей')}
+        </button>
       </>}
       {data && !data.public && <>
         <div className="server-invite-meta">

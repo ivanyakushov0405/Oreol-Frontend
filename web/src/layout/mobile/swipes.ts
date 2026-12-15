@@ -27,6 +27,12 @@ const fade = (list: Iterable<HTMLElement>, v: number | null) => {
     else n.style.setProperty('opacity', String(v), 'important');
   }
 };
+const setAccountHeaderProgress = (heads: HTMLElement[], progress: number | null) => {
+  for (const head of heads) {
+    if (progress === null) head.style.removeProperty('--account-header-swipe');
+    else head.style.setProperty('--account-header-swipe', String(progress));
+  }
+};
 /**
  * Settings cards under a settings screen are glass: they are shown or cut at an edge (viewport px) instead of fading,
  * since Safari draws glass with opacity below 1 untinted. Only the cards themselves are cut: a cut on
@@ -52,7 +58,7 @@ const shift = (list: Iterable<HTMLElement>, v: string | null, tr = 'none') => {
     else (n.style.setProperty('transform', v, 'important'), n.style.setProperty('transition', tr, 'important'));
   }
 };
-const SKIP = 'input, textarea, select, [contenteditable], .composer-photos, .ci-full:not([data-edge]), .tabbar, .m-call, .m-call-pill, .member-card, .popover-backdrop, .msg-menu, .m-menu, .dialog';
+const SKIP = 'input, textarea, select, [contenteditable], .composer-photos, .ci-full:not([data-edge]), .tabbar, .m-call, .m-call-pill, .direct-call-divider, .member-card, .popover-backdrop, .msg-menu, .m-menu, .dialog';
 
 export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
   const o = useRef(opts);
@@ -61,7 +67,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
     const el = stage.current;
     if (!el) return;
     /** What a move writes to, found once when the gesture starts: queries (some with :has) and rect reads on every move cost frames. */
-    type Parts = { w: number; head: HTMLElement | null; under: HTMLElement[]; boxes: HTMLElement[]; cards: HTMLElement[]; body: HTMLElement[]; panels: HTMLElement[] };
+    type Parts = { w: number; head: HTMLElement | null; accountHeads: HTMLElement[]; under: HTMLElement[]; boxes: HTMLElement[]; cards: HTMLElement[]; body: HTMLElement[]; panels: HTMLElement[] };
     /** trail: recent finger positions (x, time) for the speed at release. */
     type S = { id: number; x: number; y: number; t: number; kind: 'back' | 'tab'; node: HTMLElement; active: boolean; dx: number; parts?: Parts; trail: [number, number][] };
     let s: S | null = null;
@@ -117,7 +123,8 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
      */
     const bodyUnder = (): HTMLElement[] => {
       const under = slideUnder();
-      return under && !under.matches('.m-settings') ? [...under.querySelectorAll<HTMLElement>(':scope > :not(.m-head)')] : [];
+      if (!under || under.matches('.m-settings')) return [];
+      return [...under.querySelectorAll<HTMLElement>(':scope > :not(.m-head)')];
     };
     /**
      * The lower screen that follows the finger, only when the tab screen sits right under the upper screen. With stacked
@@ -134,6 +141,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
       for (const n of el.querySelectorAll<HTMLElement>(':scope > .m-slide, :scope > .m-slide > .m-head, :scope > .m-under')) {
         n.style.removeProperty('transform');
         n.style.removeProperty('transition');
+        n.style.removeProperty('--account-header-swipe');
         delete n.dataset.swiping;
       }
       fade(el.querySelectorAll<HTMLElement>(UNDER), null);
@@ -201,6 +209,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         gesture.node.style.transform = `translateX(${x}px)`;
         if (P.head) P.head.style.transform = `translateX(${-x}px)`;
         const p = Math.min(1, x / w);
+        setAccountHeaderProgress(P.accountHeads, p);
         fade(P.under, p);
         veilSet(p, w);
         // The lower screen follows the finger (as in iOS) instead of sitting shifted.
@@ -208,7 +217,8 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         // Faded like any lower screen, or their sharp text shows through the clearing frost. Under the frost Safari's
         // grey glass at opacity below 1 does not show.
         fade(P.cards, p);
-        fade(P.body, p);
+        // The clipped veil reveals the chat without changing the backdrop sampled by the moving profile.
+        if (!gesture.node.classList.contains('direct-profile-screen')) fade(P.body, p);
       } else {
         const k = o.current.canTab(x < 0 ? 1 : -1) ? 0.12 : 0.05;
         gesture.node.style.transform = `translateX(${x * k}px)`;
@@ -247,9 +257,14 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           // The screen's own frost blurs only during the gesture and its ending: a constant blur slowed theme changes.
           s.node.dataset.frost = '';
           veilOn(s.node);
+          const head = s.node.querySelector<HTMLElement>(':scope > .m-head');
+          const callHead = s.node.classList.contains('account-over-call')
+            ? slideUnder()?.querySelector<HTMLElement>(':scope.with-direct-call > .m-head')
+            : null;
           s.parts = {
             w: el.clientWidth || 1,
-            head: s.node.querySelector<HTMLElement>(':scope > .m-head'),
+            head,
+            accountHeads: head && callHead ? [head, callHead] : [],
             under: underEls(),
             boxes: boxesUnder(),
             cards: cardsUnder(),
@@ -260,7 +275,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           wipe(s.parts.cards, Infinity);
         } else {
           el.dataset.swipe = 'tab';
-          s.parts = { w: el.clientWidth || 1, head: null, under: [], boxes: [], cards: [], body: [], panels: [...s.node.querySelectorAll<HTMLElement>(PANELS)] };
+          s.parts = { w: el.clientWidth || 1, head: null, accountHeads: [], under: [], boxes: [], cards: [], body: [], panels: [...s.node.querySelectorAll<HTMLElement>(PANELS)] };
         }
       }
       e.preventDefault();
@@ -302,6 +317,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
       const n = cur.node;
       if (cur.kind === 'back') {
         const head = n.querySelector<HTMLElement>(':scope > .m-head');
+        const accountHeads = cur.parts?.accountHeads ?? [];
         // The screen is long open: dropping "animation: none" with the gesture must not replay its entry animation.
         n.dataset.settled = '';
         delete el.dataset.swipe;
@@ -310,7 +326,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         if (go) {
           // Slides further from where it was released (see @keyframes m-slide-out) at the finger's speed, without
           // stopping first: linear, timed so the remaining distance takes as long as the finger would.
-          const ms = Math.round(Math.min(260, Math.max(120, (w - cur.dx) / Math.max(1.2, vEnd))));
+          const ms = Math.round(Math.min(160, Math.max(75, (w - cur.dx) / Math.max(2.4, vEnd))));
           const out = `${ms}ms linear`;
           el.style.setProperty('--out-t', out);
           n.style.setProperty('--swipe-x', `${cur.dx}px`);
@@ -321,7 +337,8 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           const under = underEls();
           const cards = cardsUnder();
           const boxes = boxesUnder();
-          el.dataset.swiped = '';
+          el.dataset.swiped = String(ms);
+          setAccountHeaderProgress(accountHeads, 1);
           // Everything clears on the curve of the screen sliding out, otherwise the lower screen turns sharp before it leaves.
           for (const u of under) u.style.setProperty('transition', `opacity ${out}`, 'important');
           fade(under, 1);
@@ -348,9 +365,10 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
             veilOff();
             delete el.dataset.swiped;
             el.style.removeProperty('--out-t');
+            setAccountHeaderProgress(accountHeads, null);
             if (n.isConnected) n.style.transform = '';
             if (head?.isConnected) head.style.transform = '';
-          }, Math.max(ms, 220) + 32);
+          }, ms + 32);
         } else {
           n.style.transition = 'transform .26s cubic-bezier(.2, .8, .2, 1)';
           n.style.transform = 'translateX(0)';
@@ -360,6 +378,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           }
           swallow();
           el.dataset.swipe = 'cancel';
+          setAccountHeaderProgress(accountHeads, 0);
           const under = underEls();
           const cards = cardsUnder();
           const boxes = boxesUnder();
@@ -368,10 +387,9 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           // The cards are covered and blurred by now: a short fade does not show Safari's grey glass.
           for (const c of cards) c.style.setProperty('transition', 'opacity .26s ease', 'important');
           fade(cards, 0);
-          // The content under a covering screen stays visible, so it returns to full instead of fading out.
           const body = bodyUnder();
           for (const b of body) b.style.setProperty('transition', 'opacity .26s ease', 'important');
-          fade(body, 1);
+          fade(body, n.classList.contains('account-over-call') ? 0 : 1);
           shift(boxes, 'translateX(-22%)', 'transform .26s cubic-bezier(.2, .8, .2, 1)');
           window.setTimeout(() => {
             fade(under, null);
@@ -385,6 +403,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
             n.style.transform = '';
             if (head) head.style.transition = head.style.transform = '';
             delete el.dataset.swipe;
+            setAccountHeaderProgress(accountHeads, null);
             o.current.onPeek(false);
           }, 260);
         }

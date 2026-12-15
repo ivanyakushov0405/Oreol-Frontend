@@ -25,7 +25,7 @@ import boto3
 
 from backend.accounts.auth import UPLOADS_DIR, current_user, unauthorized
 from backend.core.config import DB_NAME
-from backend.core.database import db
+from backend.core.database import db, member_direct_chat
 
 router = APIRouter()
 
@@ -446,13 +446,26 @@ async def attachment_cancel(att_id: int, request: Request):
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
+def media_access(conn, key: str, request: Request):
+    rows = conn.execute(
+        "SELECT a.mime, a.name, m.room FROM attachments a "
+        "LEFT JOIN messages m ON m.id = a.message_id WHERE a.key = ?", (key,),
+    ).fetchall()
+    private_rooms = {row["room"] for row in rows if (row["room"] or "").startswith("dm-")}
+    if private_rooms and not any(row["room"] and row["room"] not in private_rooms for row in rows):
+        user = current_user(request)
+        if not user or not any(member_direct_chat(conn, user["id"], room) for room in private_rooms):
+            return None, True
+    return (rows[0] if rows else None), bool(private_rooms)
+
+
 @router.get("/api/media/{key:path}")
 async def media(key: str, request: Request):
     # Only keys recorded in the DB: this route must not expose arbitrary bucket objects.
     if not MEDIA_KEY_RE.match(key):
         return JSONResponse({"error": "not found"}, status_code=404)
     conn = db()
-    att = conn.execute("SELECT mime, name FROM attachments WHERE key = ? LIMIT 1", (key,)).fetchone()
+    att, private = media_access(conn, key, request)
     conn.close()
     if not att or not S3_ACCESS_KEY:
         return JSONResponse({"error": "not found"}, status_code=404)
@@ -482,6 +495,8 @@ async def media(key: str, request: Request):
         headers["Content-Disposition"] = download_disposition(att["name"] or "file")
         headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
         headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    if private:
+        headers["Cache-Control"] = "private, no-store"
     if obj.get("ContentLength") is not None:
         headers["Content-Length"] = str(obj["ContentLength"])
     status = 200
@@ -493,18 +508,18 @@ async def media(key: str, request: Request):
 
 
 @router.get("/api/thumb/{key:path}")
-async def media_thumb(key: str):
+async def media_thumb(key: str, request: Request):
     if not THUMB_RE.match(key) or not S3_ACCESS_KEY:
         return JSONResponse({"error": "not found"}, status_code=404)
     path = thumb_path(key)
-    headers = {"Cache-Control": "public, max-age=31536000, immutable"}
-    if path.exists():
-        return FileResponse(path, media_type="image/webp", headers=headers)
     conn = db()
-    known = conn.execute("SELECT 1 FROM attachments WHERE key = ? LIMIT 1", (key,)).fetchone()
+    known, private = media_access(conn, key, request)
     conn.close()
     if not known:
         return JSONResponse({"error": "not found"}, status_code=404)
+    headers = {"Cache-Control": "private, no-store" if private else "public, max-age=31536000, immutable"}
+    if path.exists():
+        return FileResponse(path, media_type="image/webp", headers=headers)
     try:
         obj = await asyncio.to_thread(lambda: s3().get_object(Bucket=S3_BUCKET, Key=key))
         body = await asyncio.to_thread(obj["Body"].read)

@@ -1,3 +1,4 @@
+import { usernameMenuProps } from './userMenu';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useUser } from '../../shared/api';
 import { Icon } from '../../shared/icons';
@@ -252,7 +253,7 @@ export function MemberCard({
       <div className="mc-identity">
         {nicknameRow}
         <span className="mc-handle">
-          {profile?.displayName || name} · {handleOf(name)}
+          {profile?.displayName || name} · <span {...usernameMenuProps(name, app.notify)}>{handleOf(name)}</span>
         </span>
       </div>
       {sheet && extras && !full && !me && (

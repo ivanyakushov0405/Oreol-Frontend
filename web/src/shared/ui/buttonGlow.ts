@@ -3,11 +3,10 @@ const BUTTONS = 'button, [role="button"], a.btn';
 /** No glow on tabs, list and menu rows (settings sections, members, channels), the channel and member panels, the shared servers list in a profile, and text buttons without a fill. */
 const NO_GLOW =
   '[role="tab"], [role="tablist"], .tabbar, .ch-kind, .m-item, .nav-item, [role^="menuitem"], .member, .member-row, .channel, .link-btn, .btn-ghost, .sidebar, aside.members, .pm-shared-wrap, .mc-server';
-/** The message context menu keeps the glow on every item, over the rules above. */
-const ALWAYS_GLOW = '.msg-menu';
+/** These surfaces keep the glow inside otherwise excluded panels. */
+const ALWAYS_GLOW = '.msg-menu, .direct-panel .direct-peer, .direct-friends-nav > .channel, .pm-direct .pm-actions > .mc-btn';
 const SHARED_FILL = '.server-invite-button-group > button';
-/** Filled colored buttons (blue, red) get a slightly brighter glow: the soft one is lost on a saturated fill. */
-const COLORED = '.btn-primary, .mc-btn.primary, .send-btn, .btn-danger-solid, .ctrl.leave, .btn-hold';
+const PRIMARY = '.btn-primary, .mc-btn.primary, .send-btn, .btn-hold';
 /** Pictures inside a button (a theme preview) stay clear: the glow is cut out over them. */
 const PICTURE = '.preview';
 
@@ -36,6 +35,10 @@ export function initButtonGlow() {
   let py = 0;
   let pointerId = -1;
   let watch = 0;
+  const syncTint = (button: HTMLElement) => {
+    const style = getComputedStyle(button);
+    glow.style.setProperty('--glow-text', button.matches('.ci-action') ? style.getPropertyValue('--text-primary') : style.color);
+  };
   const hide = () => {
     cur = null;
     glow.classList.remove('on');
@@ -66,9 +69,10 @@ export function initButtonGlow() {
         if (!always && !b.matches(SHARED_FILL) && bare(b)) return hide();
         cur = b;
         glow.style.borderRadius = getComputedStyle(b).borderRadius;
-        glow.classList.toggle('strong', b.matches(COLORED));
-        const style = getComputedStyle(b);
-        glow.style.setProperty('--glow-text', b.matches('.ci-action') ? style.getPropertyValue('--text-primary') : style.color);
+        glow.classList.toggle('chat-row', b.matches('.direct-panel .direct-peer, .direct-friends-nav > .channel'));
+        glow.classList.toggle('primary', b.matches(PRIMARY));
+        glow.classList.toggle('strong', b.matches('.btn-danger-solid, .ctrl.leave'));
+        syncTint(b);
         pic = b.querySelector<HTMLElement>(PICTURE);
         picMask = '';
         if (pic) {
@@ -96,6 +100,9 @@ export function initButtonGlow() {
     },
     { passive: true },
   );
+  document.addEventListener('transitionend', (e) => {
+    if (cur && e.target === cur && e.propertyName === 'color' && !e.pseudoElement) syncTint(cur);
+  });
   // The layer does not follow a scroll or a window switch: it goes until the mouse moves again.
   document.addEventListener('scroll', hide, { capture: true, passive: true });
   document.documentElement.addEventListener('mouseleave', hide);

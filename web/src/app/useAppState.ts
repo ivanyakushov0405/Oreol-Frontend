@@ -170,12 +170,13 @@ export function useAppState(
     d.glows = bgGlows ? 'on' : 'off';
   }, [glassUi, chatPattern, liveBg, bgGlows]);
   const serverById = useCallback((id: string | null | undefined) => servers.find((s) => s.id === id), [servers]);
-  const [serverId, setServerIdState] = useState<ServerId>(() => (serverById(initialMembers?.serverId) ?? serverById(lsGet(LS_SERVER)) ?? servers[0]).id);
+  const emptyServer: Server = { id: '', name: '', short: '', about: '', gradient: '', channels: [], categories: [] };
+  const [serverId, setServerIdState] = useState<ServerId>(() => (serverById(initialMembers?.serverId) ?? serverById(lsGet(LS_SERVER)) ?? servers[0] ?? emptyServer).id);
   const setServerId = (id: ServerId) => {
     setServerIdState(id);
     lsSet(LS_SERVER, id);
   };
-  const server = serverById(serverId) ?? servers[0];
+  const server = serverById(serverId) ?? servers[0] ?? emptyServer;
   const serverOf = useCallback((room: string) => servers.find((s) => s.channels.some((c) => c.room === room)), [servers]);
   // Both chat sockets follow the channel last opened on each server, per kind (key "server:kind", value its room).
   const [pick, setPick] = useState<Record<string, string>>(readPick);
@@ -201,7 +202,7 @@ export function useAppState(
   const [status, setStatusState] = useState<Status>(me.status ?? 'online');
   useEffect(() => lsSet(LS_STATUS, null), []);
   const general = useChat(textChannel?.room ?? null, name);
-  const lobby = useChat(voice.state === 'connected' ? voice.channel : voiceChannel?.room ?? null, name);
+  const lobby = useChat(voice.state === 'connected' && !voice.server?.startsWith('call-') ? voice.channel : voiceChannel?.room ?? null, name);
   const { servers: serverUnread, rooms: roomUnread } = useServerUnread(name, serverId, general.myRead, lobby.myRead);
   // A freshly opened socket has no presence yet: keep the last known one instead of showing everyone offline.
   const lastStatuses = useRef<Record<string, Status>>({});
@@ -256,7 +257,7 @@ export function useAppState(
     }
   }, [serverId]);
   useEffect(() => {
-    if (bootMembers.current !== serverId) void loadMembers();
+    if (serverId && bootMembers.current !== serverId) void loadMembers();
     bootMembers.current = undefined;
     const id = window.setInterval(() => void loadMembers(), 30000);
     return () => window.clearInterval(id);
@@ -380,7 +381,7 @@ export function useAppState(
         : null;
 
   // The voice channel we are in was deleted (its call ends on the server too): leave it here as well.
-  const voiceGone = !!voice.channel && !serverOf(voice.channel);
+  const voiceGone = !!voice.channel && !voice.server?.startsWith('call-') && !serverOf(voice.channel);
   useEffect(() => {
     if (voiceGone) voice.leave();
   }, [voiceGone]); // eslint-disable-line react-hooks/exhaustive-deps

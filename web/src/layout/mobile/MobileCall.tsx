@@ -1,11 +1,47 @@
+import { IncomingCallButtons, useDirectChats } from '../../features/chat/DirectChats';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { AppState } from '../../app/useAppState';
 import { pingClass, QUALITY_TITLE, SignalIcon, useElapsed } from '../../features/voice/VoiceStatus';
 import { useMicLevel } from '../../features/voice/micLevel';
 import { Icon, StrikeIcon } from '../../shared/icons';
 import { t } from '../../shared/i18n';
+import { Avatar } from '../../shared/ui/Avatar';
+import { DisplayName, useDisplayName } from '../../features/members/Nick';
 
 export const PILL_SPACE = 40;
+
+export function MobileIncomingCall({ onMeasure }: { onMeasure?: (height: number) => void }) {
+  const { incoming, respond } = useDirectChats();
+  const box = useRef<HTMLDivElement>(null);
+  const shown = !!incoming;
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!shown || !element || !onMeasure) return;
+    const measure = () => onMeasure(element.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [shown, onMeasure]);
+
+  if (!incoming) return null;
+  return (
+    <div className={'m-call-wrap m-incoming-call' + (onMeasure ? '' : ' in-flow')}>
+      <div className="m-call-box" ref={box}>
+        <div className="m-call glass">
+          <div className="m-call-top">
+            <Avatar name={incoming.peer} size={44} />
+            <div className="m-call-text" role="status">
+              <span className="where"><DisplayName name={incoming.peer} global /></span>
+              <span className="s">{t('Входящий звонок')}</span>
+            </div>
+            <IncomingCallButtons onDecline={() => void respond(incoming, false)} onAccept={() => void respond(incoming, true)} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function MobileCall({
   app,
@@ -28,10 +64,13 @@ export function MobileCall({
   onMeasure: (h: number | null, drag: number | null) => void;
   liveMic: boolean;
 }) {
+  const { call } = useDirectChats();
   const v = app.voice;
+  const peer = call?.id === v.server ? call?.peer : undefined;
+  const peerName = useDisplayName(peer ?? '', false);
   const micBtn = useRef<HTMLButtonElement>(null);
   useMicLevel(micBtn, liveMic && v.micOn && v.state === 'connected', v.micTrack, !!v.peers.find((p) => p.isLocal)?.speaking);
-  const elapsed = useElapsed(v.startedAt);
+  const elapsed = useElapsed(v.server?.startsWith('call-') ? call?.startedAt ?? null : v.startedAt);
   const box = useRef<HTMLDivElement>(null);
   const [h, setH] = useState<number | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
@@ -50,6 +89,7 @@ export function MobileCall({
   if (idle) return null;
   const srv = app.serverById(v.server);
   const ch = srv?.channels.find((c) => c.kind === 'voice' && c.room === v.channel);
+  const name = (peer ? peerName : ch?.name) ?? t('Голосовой');
   const connecting = v.state === 'connecting';
   const q = connecting ? 'q-medium' : `q-${v.quality}`;
   const shut = gone || min;
@@ -77,7 +117,7 @@ export function MobileCall({
                 <b className={'st ' + q}>{connecting ? t('Подключение…') : QUALITY_TITLE[v.quality]}</b>
                 {!connecting && <span className={'ping ' + pingClass(v.rtt, v.quality)}>{v.rtt != null ? t('{0} мс', { 0: v.rtt }) : t('… мс')}</span>}
                 <span className="where">
-                  <span className="ch">{ch?.name ?? t('Голосовой')}</span>
+                  <span className="ch">{name}</span>
                   {srv?.name && <span className="sv">{srv.name}</span>}
                 </span>
               </span>
@@ -143,10 +183,14 @@ export function MobileCall({
 }
 
 export function MobileCallPill({ app, shown, onExpand }: { app: AppState; shown: boolean; onExpand: () => void }) {
+  const { call } = useDirectChats();
   const v = app.voice;
+  const peer = call?.id === v.server ? call?.peer : undefined;
+  const peerName = useDisplayName(peer ?? '', false);
   if (v.state === 'idle') return null;
   const srv = app.serverById(v.server);
   const ch = srv?.channels.find((c) => c.kind === 'voice' && c.room === v.channel);
+  const name = (peer ? peerName : ch?.name) ?? t('Голосовой');
   const q = v.state === 'connecting' ? 'q-medium' : `q-${v.quality}`;
   return (
     <button className={'m-call-pill' + (shown ? '' : ' gone')} onClick={onExpand} title={t('Развернуть виджет звонка')} tabIndex={shown ? undefined : -1} aria-hidden={shown ? undefined : true}>
@@ -154,7 +198,7 @@ export function MobileCallPill({ app, shown, onExpand }: { app: AppState; shown:
         <SignalIcon size={16} />
       </span>
       <span className="txt">
-        <span className="ch">{ch?.name ?? t('Голосовой')}</span>
+        <span className="ch">{name}</span>
         {srv?.name && <span className="sv">{srv.name}</span>}
       </span>
     </button>

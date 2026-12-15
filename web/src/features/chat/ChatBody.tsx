@@ -468,20 +468,47 @@ function MessageMenu({
   );
 }
 
-function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+export function ChatModal({ title, children, onClose, closeButton = true, movable = false }: { title: string; children: ReactNode; onClose?: () => void; closeButton?: boolean; movable?: boolean }) {
+  const position = useRef({ x: 0, y: 0 });
+  const drag = useRef<{ pointerX: number; pointerY: number; minX: number; maxX: number; minY: number; maxY: number }>();
   useEffect(() => {
+    if (!onClose || movable) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, movable]);
   return createPortal(
-    <div className="chat-modal-wrap" onClick={onClose}>
-      <div className="chat-modal" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
+    <div className={'chat-modal-wrap' + (movable ? ' movable' : '')} onClick={movable ? undefined : onClose}>
+      <div className="chat-modal" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}
+        onPointerDown={movable ? (e) => {
+          if (e.button !== 0 || !e.isPrimary || (e.target as Element).closest('button, a, input, textarea, select')) return;
+          if (e.pointerType === 'mouse') e.preventDefault();
+          const modal = e.currentTarget;
+          const rect = modal.getBoundingClientRect();
+          const bounds = modal.parentElement!.getBoundingClientRect();
+          drag.current = {
+            pointerX: e.clientX - position.current.x, pointerY: e.clientY - position.current.y,
+            minX: position.current.x + bounds.left + 8 - rect.left,
+            maxX: position.current.x + bounds.right - 8 - rect.right,
+            minY: position.current.y + bounds.top + 8 - rect.top,
+            maxY: position.current.y + bounds.bottom - 8 - rect.bottom,
+          };
+          modal.setPointerCapture(e.pointerId);
+        } : undefined}
+        onPointerMove={movable ? (e) => {
+          const start = drag.current;
+          if (!start || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          const x = Math.max(start.minX, Math.min(start.maxX, e.clientX - start.pointerX));
+          const y = Math.max(start.minY, Math.min(start.maxY, e.clientY - start.pointerY));
+          position.current = { x, y };
+          e.currentTarget.style.translate = `${x}px ${y}px`;
+        } : undefined}
+        onLostPointerCapture={movable ? () => { drag.current = undefined; } : undefined}>
         <div className="chat-modal-head">
           <b>{title}</b>
-          <button className="icon-btn" title={t('Закрыть')} onClick={onClose}>
+          {closeButton && onClose && <button className="icon-btn" title={t('Закрыть')} onClick={onClose}>
             <Icon name="close" />
-          </button>
+          </button>}
         </div>
         {children}
       </div>
@@ -518,11 +545,13 @@ function ChatModeBar({ children }: { children: ReactNode }) {
 /** The last search jump already shown, shared by every mount of the chat view. */
 let jumpDone = 0;
 
-export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat: Chat; channel: Channel; compact?: boolean }) {
+export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader }: {
+  app: AppState; chat: Chat; channel: Channel; compact?: boolean; directPeer?: string; splitHeader?: ReactNode;
+}) {
   const cls = 'chat' + (app.glassChat ? ' transparent' : '');
-  const title = channel.kind === 'voice' ? t('чат «{0}»', { 0: channel.name }) : `#${channel.name}`;
+  const title = directPeer ? channel.name : channel.kind === 'voice' ? t('чат «{0}»', { 0: channel.name }) : `#${channel.name}`;
   const me = app.name;
-  const mentionPeople = useMemo(() => app.members.map((m) => m.username).filter((n) => n !== me), [app.members, me]);
+  const mentionPeople = useMemo(() => directPeer ? undefined : app.members.map((m) => m.username).filter((n) => n !== me), [app.members, directPeer, me]);
   useOpenChat(channel.room);
 
   const [menu, setMenu] = useState<{ m: ChatMessage; x: number; y: number; row?: HTMLElement; lift?: boolean; photo?: string } | null>(null);
@@ -856,13 +885,13 @@ export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat:
             <i className="on" />
           </span>
         </>
-      ) : pins.length > 1 ? (
+      ) : (
         <span className="pb-bars" aria-hidden="true">
           {pins.map((p, i) => (
             <i key={p.id} className={i === pinIdx ? 'on' : ''} />
           ))}
         </span>
-      ) : null}
+      )}
       {!pinInvite && firstPhotoUrl(shownPin.attachments) && (
         <img className="rq-thumb pb-thumb" src={firstPhotoUrl(shownPin.attachments)} alt="" draggable={false} onClick={openPin} />
       )}
@@ -884,7 +913,7 @@ export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat:
                 role="link"
                 onClick={(e) => {
                   e.stopPropagation();
-                  openProfile(shownPin.fwd!.user, { inChat: true });
+                  openProfile(shownPin.fwd!.user, { inChat: true, direct: !!directPeer });
                 }}
               >
                 <DisplayName name={shownPin.fwd.user} />
@@ -902,7 +931,8 @@ export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat:
   ) : null;
 
   return (
-    <div ref={rootRef} className={cls + (selected ? ' is-selecting' : '') + (showBanner ? ' with-pin' : '')}>
+    <div ref={rootRef} className={cls + (selected ? ' is-selecting' : '') + (showBanner ? ' with-pin' : '') + (splitHeader ? ' with-direct-chat-head' : '')}>
+      {splitHeader && <header className="main-head direct-chat-head">{splitHeader}</header>}
       {banner}
       {showingResults ? (
         <ChatSearchResults room={channel.room} value={search.query} me={me} go={(id) => {
@@ -912,6 +942,7 @@ export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat:
       ) : <MessageList
         key={pinnedView ? 'pinned' : 'all'}
         messages={list}
+        direct={!!directPeer}
         room={channel.room}
         sent={!pinnedView && sent?.room === channel.room ? sent : undefined}
         me={me}
@@ -950,7 +981,7 @@ export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat:
         myRead={pinnedView ? undefined : chat.myRead}
         newAfter={pinnedView ? 0 : newAfter}
         newClosing={!pinnedView && newClosing}
-        ready={pinnedView || chat.synced || (chat.known && !chat.messages.length)}
+        ready={pinnedView || chat.synced || (chat.known && (!!directPeer || !chat.messages.length))}
         onView={setViewPin}
         onSeen={pinnedView ? undefined : onSeen}
         onNewBelow={
@@ -1069,7 +1100,7 @@ export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat:
       )}
 
       {del && (
-        <Modal title={del.length > 1 ? t('Удалить {0}?', { 0: msgs(del.length) }) : t('Удалить сообщение?')} onClose={() => setDel(null)}>
+        <ChatModal title={del.length > 1 ? t('Удалить {0}?', { 0: msgs(del.length) }) : t('Удалить сообщение?')} onClose={() => setDel(null)}>
           <p className="chat-modal-text">
             {delMine
               ? t('Можно убрать только у себя или удалить у всех участников чата.')
@@ -1088,11 +1119,11 @@ export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat:
               {t('Отмена')}
             </button>
           </div>
-        </Modal>
+        </ChatModal>
       )}
 
       {fwd && (
-        <Modal title={t('Переслать {0}', { 0: msgs(fwd.length) })} onClose={() => setFwd(null)}>
+        <ChatModal title={t('Переслать {0}', { 0: msgs(fwd.length) })} onClose={() => setFwd(null)}>
           <div className="fwd-list">
             {targets.map((x) => (
               <button key={x.room} className="fwd-item" onClick={() => doForward(x)}>
@@ -1109,7 +1140,7 @@ export function ChatBody({ app, chat, channel, compact }: { app: AppState; chat:
               </button>
             ))}
           </div>
-        </Modal>
+        </ChatModal>
       )}
     </div>
   );

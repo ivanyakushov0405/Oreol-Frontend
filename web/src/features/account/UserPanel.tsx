@@ -6,18 +6,20 @@ import { Avatar } from '../../shared/ui/Avatar';
 import { useMicLevel } from '../voice/micLevel';
 import { AccountMenu } from './AccountMenu';
 import { t } from '../../shared/i18n';
-import { userMenuProps } from '../members/userMenu';
+import { userMenuProps, usernameMenuProps } from '../members/userMenu';
 import { DisplayName } from '../members/Nick';
 
 export function UserPanel({
   app,
   onSettings,
   onProfile,
+  showServerNickname = true,
   onStage = false,
 }: {
   app: AppState;
   onSettings: () => void;
   onProfile?: () => void;
+  showServerNickname?: boolean;
   onStage?: boolean;
 }) {
   const v = app.voice;
@@ -27,7 +29,7 @@ export function UserPanel({
   const panel = useRef<HTMLDivElement>(null);
   useMicLevel(panel, micLive, v.micTrack);
   return (
-    <div className={'user-panel' + (onStage ? ' on-stage' : '')} ref={panel} {...userMenuProps(app.name)}>
+    <div className={'user-panel' + (onStage ? ' on-stage' : '')} ref={panel} {...userMenuProps(app.name, !showServerNickname)}>
       {menu && (
         <AccountMenu
           app={app}
@@ -43,16 +45,13 @@ export function UserPanel({
         />
       )}
       <Avatar name={app.name} size={34} status={app.status} />
-      <button
-        className={'who' + (menu ? ' on' : '')}
-        onClick={() => setMenu((m) => !m)}
-        title={t('Статус и аккаунт')}
-        aria-haspopup="menu"
-        aria-expanded={menu}
-      >
-        <b><DisplayName name={app.name} /></b>
-        <span>{handleOf(app.name)}</span>
-      </button>
+      <div className="who">
+        <button className={'who-name' + (menu ? ' on' : '')} onClick={() => setMenu((m) => !m)}
+          title={t('Статус и аккаунт')} aria-haspopup="menu" aria-expanded={menu}>
+          <b>{showServerNickname ? <DisplayName name={app.name} /> : app.me.displayName}</b>
+        </button>
+        <span {...usernameMenuProps(app.name, app.notify)}>{handleOf(app.name)}</span>
+      </div>
       <button
         className={'icon-btn mic-lvl' + (!v.micOn ? ' danger' : '')}
         title={v.micOn ? t('Выключить микрофон') : t('Включить микрофон')}

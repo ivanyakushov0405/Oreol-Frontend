@@ -10,6 +10,8 @@ from backend.accounts.auth import current_user, unauthorized, user_by_token
 from backend.core.config import LK_API_KEY, LK_API_SECRET, LK_API_URL, LK_SERVER_URL
 from backend.core.database import db, member_server, member_voice
 
+from backend.voice.direct_calls import calls, rooms
+
 router = APIRouter()
 
 def track_source(track) -> int:
@@ -75,6 +77,22 @@ async def rooms_participants(room_names: list[str]) -> dict[str, list]:
     return out
 
 
+async def voice_identity_present(room: str, identity: str) -> bool | None:
+    if not LK_API_KEY or not LK_API_SECRET:
+        return None
+    try:
+        async with api.LiveKitAPI(LK_API_URL, LK_API_KEY, LK_API_SECRET) as lk:
+            await lk.room.get_participant(api.RoomParticipantIdentity(room=room, identity=identity))
+        return True
+    except api.TwirpError as exc:
+        if exc.code == api.TwirpErrorCode.NOT_FOUND:
+            return False
+        print(f"voice membership check {room}: {exc}")
+    except Exception as exc:
+        print(f"voice membership check {room}: {exc}")
+    return None
+
+
 async def close_voice_room(room_name: str):
     """Ends a LiveKit room: everyone in it is disconnected (a deleted voice channel)."""
     if not LK_API_KEY or not LK_API_SECRET:
@@ -98,12 +116,18 @@ async def api_token(request: Request):
         return unauthorized()
     data = await request.json()
     username = row["username"]
-    conn = db()
-    channel = member_voice(conn, row["id"], str(data.get("server") or ""), str(data.get("channel") or "") or None)
-    conn.close()
-    if not channel:
-        return JSONResponse({"error": "Голосовой канал не найден"}, status_code=403)
-    room = channel["lk_room"]
+    if str(data.get("server") or "").startswith("call-"):
+        call = calls.get(row["id"])
+        if not call or call.id != data["server"] or call.room != data.get("channel"):
+            return JSONResponse({"error": "Звонок завершён"}, status_code=403)
+        room = call.id
+    else:
+        conn = db()
+        channel = member_voice(conn, row["id"], str(data.get("server") or ""), str(data.get("channel") or "") or None)
+        conn.close()
+        if not channel:
+            return JSONResponse({"error": "Голосовой канал не найден"}, status_code=403)
+        room = channel["lk_room"]
     grant = api.VideoGrants(
         room_join=True,
         room=room,
@@ -164,6 +188,23 @@ async def api_voice_leaving(request: Request):
         return JSONResponse({"error": "Голосовой канал не найден"}, status_code=403)
     asyncio.create_task(drop_voice_later(row["username"], channel["lk_room"], time.time()))
     return {"ok": True}
+
+
+@router.get("/api/voice/direct-participants/{room}")
+async def direct_participants(room: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    call = rooms.get(room)
+    if not call or user["id"] not in call.names:
+        return JSONResponse({"participants": []}, headers={"Cache-Control": "no-store"})
+    found = await rooms_participants([call.id])
+    peer_id = call.peer(user["id"])
+    participants = [
+        participant for participant in found[call.id]
+        if participant["identity"] == call.names[peer_id]
+    ] if rooms.get(room) is call and peer_id in call.sockets else []
+    return JSONResponse({"participants": participants}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/voice/participants")

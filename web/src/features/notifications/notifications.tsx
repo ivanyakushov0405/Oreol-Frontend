@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useDirectChats } from '../chat/DirectChats';
 import { paths } from '../../app/router';
 import type { AppState } from '../../app/useAppState';
 import { playSound } from '../../shared/audio/sounds';
@@ -73,7 +74,9 @@ const MAX = 3;
 export function MessageAlerts({ app }: { app: AppState }) {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const mutedRooms = useMutedRooms();
-  useTitleCount(app.servers.reduce((n, server) => n + serverUnreadCount(app, server, mutedRooms), 0));
+  const { chats, select } = useDirectChats();
+  const directUnread = chats.reduce((count, chat) => count + (mutedRooms.has(chat.room) ? 0 : chat.unread ?? 0), 0);
+  useTitleCount(app.servers.reduce((n, server) => n + serverUnreadCount(app, server, mutedRooms), directUnread));
   const seen = useRef(new Set<string>());
   const appRef = useRef(app);
   appRef.current = app;
@@ -90,18 +93,22 @@ export function MessageAlerts({ app }: { app: AppState }) {
       if ((m.sys && m.sys !== 'pin') || m.user === app.name || isWatching(room)) return;
       const server = app.servers.find((x) => x.channels.some((c) => c.room === room));
       const channel = server?.channels.find((c) => c.room === room);
-      if (!server || !channel) return;
-      if (channel.kind === 'voice' && (app.voice.state !== 'connected' || app.voice.server !== server.id || app.voice.channel !== room)) return;
-      const mention = mentionsMe(m.content || '', handleOf(app.name));
-      if (!mention && (isMuted(room) || isMuted(serverMuteKey(server.id)))) return;
+      const direct = room.startsWith('dm-');
+      if (!direct && (!server || !channel)) return;
+      if (channel?.kind === 'voice' && (app.voice.state !== 'connected' || app.voice.server !== server?.id || app.voice.channel !== room)) return;
+      const mention = !direct && mentionsMe(m.content || '', handleOf(app.name));
+      if (!mention && (isMuted(room) || (server && isMuted(serverMuteKey(server.id))))) return;
       playSound(mention ? 'mention' : 'message');
-      const where = (channel.kind === 'voice' ? t('Чат «{0}»', { 0: channel.name }) : `#${channel.name}`) + ' · ' + server.name;
+      const where = channel && server
+        ? (channel.kind === 'voice' ? t('Чат «{0}»', { 0: channel.name }) : `#${channel.name}`) + ' · ' + server.name
+        : t('Личные сообщения');
+      const path = channel && server ? paths.channel(server.id, channel.id, channel.kind === 'voice') : paths.chats();
       const pinned = m.reply && 'content' in m.reply ? (m.reply.content || '').trim() : '';
       const text = m.sys === 'pin' ? t('Закрепил(а): {0}', { 0: pinned || t('сообщение') }) : previewText(m).trim() || t('Вложение');
       const photo = m.sys === 'pin' ? (m.reply && 'photo' in m.reply ? m.reply.photo : null) : firstPhotoUrl(m.attachments);
       titleAlert(`${displayNameOf(m.user)}: ${text}`);
       setAlerts((a) =>
-        [...a.filter((x) => x.key !== room), { key: room, user: m.user, text, where, path: paths.channel(server.id, channel.id, channel.kind === 'voice'), mention, photo }].slice(-MAX),
+        [...a.filter((x) => x.key !== room), { key: room, user: m.user, text, where, path, mention, photo }].slice(-MAX),
       );
     };
     window.addEventListener(NEW_MESSAGE, onNew);
@@ -112,6 +119,8 @@ export function MessageAlerts({ app }: { app: AppState }) {
   const open = (al: Alert) => {
     close(al.key);
     dropSpot(al.key);
+    if (al.key.startsWith('dm-')) select(al.key);
+    if (location.pathname === al.path) return;
     history.pushState({ prev: location.pathname }, '', al.path);
     window.dispatchEvent(new PopStateEvent('popstate'));
   };
@@ -151,7 +160,7 @@ function AlertCard({ al, onOpen, onClose }: { al: Alert; onOpen: () => void; onC
       <div className="msg-alert-body">
         <div className="msg-alert-top">
           <b>
-            <DisplayName name={al.user} />
+            <DisplayName name={al.user} global={al.key.startsWith('dm-')} />
           </b>
           <span>{al.where}</span>
         </div>

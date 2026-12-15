@@ -18,7 +18,7 @@ export function Composer({
   onDraft,
   allowPhotos = true,
   onError,
-  people = [],
+  people,
   animateReturn = false,
 }: {
   animateReturn?: boolean;
@@ -44,7 +44,7 @@ export function Composer({
   const at = /(^|\s)@([\p{L}\p{N}._]*)$/u.exec(before);
   const query = at ? at[2].toLowerCase() : null;
   const hits =
-    query === null || mentionOff === before
+    !people || query === null || mentionOff === before
       ? []
       : [
           ...people
@@ -169,6 +169,7 @@ export function Composer({
     }
   };
   useEffect(() => {
+    if (!people) return;
     const onMention = (e: Event) => {
       const tag = handleOf((e as CustomEvent<string>).detail) + ' ';
       setText((t) => (t && !/\s$/.test(t) ? t + ' ' : t) + tag);
@@ -180,7 +181,7 @@ export function Composer({
     };
     window.addEventListener(MENTION_EVENT, onMention);
     return () => window.removeEventListener(MENTION_EVENT, onMention);
-  }, []);
+  }, [people]);
   // The message list runs under the composer, so it needs the composer height.
   const formRef = useRef<HTMLFormElement>(null);
   useLayoutEffect(() => {

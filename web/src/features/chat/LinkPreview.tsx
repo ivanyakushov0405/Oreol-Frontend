@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { ServerInviteErrorCard, InviteServerCard, InviteServerSkeleton, hasInviteErrorCard, type ServerInvitePreview } from '../servers/ServerCard';
 import { INVITE_UNAVAILABLE, cachedInviteFailure, cachedInvitePreview, invitePreviewPath, loadInvitePreview, openInviteLink } from '../servers/inviteLink';
 import { SERVER_DELETED } from '../../shared/model';
 import { t } from '../../shared/i18n';
+import { readPreview, savePreview } from '../../shared/previewCache';
 
 interface Preview {
   url: string;
@@ -21,10 +22,13 @@ function load(url: string) {
   const cached = cache.get(url);
   if (cached) return cached.result;
   const entry: { result: Promise<Preview | null>; preview?: Preview | null } = {
-    result: api<Preview>(`/api/link-preview?url=${encodeURIComponent(url)}`).catch(() => null),
+    result: api<Preview>(`/api/link-preview?url=${encodeURIComponent(url)}`, { priority: 'low' }).catch(() => null),
   };
   cache.set(url, entry);
-  void entry.result.then((preview) => { entry.preview = preview; });
+  void entry.result.then((preview) => {
+    entry.preview = preview;
+    if (preview) savePreview(`web:${url}`, preview, 30 * 60_000);
+  });
   return entry.result;
 }
 
@@ -85,15 +89,32 @@ function InviteLinkPreview({ url, path }: { url: string; path: string }) {
 }
 
 function WebLinkPreview({ url }: { url: string }) {
-  const [data, setData] = useState<Preview | null>(() => cache.get(url)?.preview ?? null);
+  const [data, setData] = useState<Preview | null | undefined>(() => {
+    const entry = cache.get(url);
+    return entry ? entry.preview : readPreview<Preview>(`web:${url}`);
+  });
+  const placeholder = useRef<HTMLSpanElement>(null);
   const [imgOk, setImgOk] = useState(true);
   useEffect(() => {
     let alive = true;
-    void load(url).then((d) => alive && setData(d));
+    const fetchPreview = () => void load(url).then((d) => alive && setData(d));
+    const marker = placeholder.current;
+    const observer = marker && !cache.has(url) && typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver(([entry]) => {
+        if (!entry?.isIntersecting) return;
+        observer?.disconnect();
+        fetchPreview();
+      }, { root: marker.closest('.chat-scroll, .ci-body'), rootMargin: '240px 0px' })
+      : null;
+    if (data && !cache.has(url)) return;
+    if (observer && marker) observer.observe(marker);
+    else fetchPreview();
     return () => {
       alive = false;
+      observer?.disconnect();
     };
   }, [url]);
+  if (data === undefined) return <span ref={placeholder} style={{ display: 'block' }} aria-hidden="true" />;
   if (!data) return null;
   if (data.gif && data.image) {
     if (!imgOk) return null;

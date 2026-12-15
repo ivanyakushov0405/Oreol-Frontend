@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from backend.accounts.routes import router as accounts_router
+from backend.chat.direct import router as direct_router
 from backend.chat.routes import router as chat_router
 from backend.media.attachments import router as attachments_router
 from backend.media.link_previews import router as link_previews_router
@@ -37,6 +38,7 @@ for router in (
     attachments_router,
     voice_router,
     chat_router,
+    direct_router,
     servers_router,
     invites_router,
     channels_router,

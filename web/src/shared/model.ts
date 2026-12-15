@@ -32,6 +32,7 @@ export interface Server {
   ownerId?: number | null;
   private?: boolean;
   categories: Category[];
+  rootOrder?: string[];
   channels: Channel[];
 }
 
@@ -122,6 +123,24 @@ export function fileSize(bytes = 0) {
 export const cleanText = (t: string) => t.replace(/(\p{Mn}{2})[\p{Mn}\p{Me}]+/gu, '$1');
 
 export const firstPhotoUrl = (atts?: Attachment[]) => atts?.find((a) => !a.video && !a.file)?.url;
+
+const callMessageStages: Readonly<Record<string, number>> = {
+  'call-started': 1,
+  'call-unanswered': 2,
+  'call-declined': 2,
+  'call-missed': 2,
+  'call-answered': 3,
+  'call-finished': 4,
+  'call-ended': 4,
+};
+
+export function callMessageStage(m: Pick<ChatMessage, 'sys'>) {
+  return callMessageStages[m.sys ?? ''] ?? 0;
+}
+
+export function isCallMessage(m: Pick<ChatMessage, 'sys'>) {
+  return callMessageStage(m) > 0;
+}
 
 export function previewText(m: Pick<ChatMessage, 'content' | 'attachments'>) {
   if (m.content) return cleanText(m.content);

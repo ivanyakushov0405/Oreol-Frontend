@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AppState } from '../../app/useAppState';
 import { Icon } from '../../shared/icons';
 import { t } from '../../shared/i18n';
+import { DisplayName } from '../members/Nick';
 
 const QUALITY = {
   good: { get title() { return t('Подключено'); }, icon: 'wifi' },
@@ -22,11 +23,18 @@ export function useElapsed(from: number | null) {
   const [, tick] = useState(0);
   useEffect(() => {
     if (!from) return;
-    const id = window.setInterval(() => tick((t) => t + 1), 1000);
-    return () => window.clearInterval(id);
+    let id: number;
+    const schedule = () => {
+      id = window.setTimeout(() => {
+        tick((t) => t + 1);
+        schedule();
+      }, 1000 - Math.max(0, Date.now() - from) % 1000);
+    };
+    schedule();
+    return () => window.clearTimeout(id);
   }, [from]);
   if (!from) return '';
-  const s = Math.floor((Date.now() - from) / 1000);
+  const s = Math.floor(Math.max(0, Date.now() - from) / 1000);
   const mm = String(Math.floor(s / 60) % 60).padStart(2, '0');
   const ss = String(s % 60).padStart(2, '0');
   return s >= 3600 ? `${Math.floor(s / 3600)}:${mm}:${ss}` : `${mm}:${ss}`;
@@ -52,7 +60,7 @@ export function SignalIcon({ size = 22 }: { size?: number }) {
   );
 }
 
-export function VoiceStatus({ app, onOpen }: { app: AppState; onOpen: () => void }) {
+export function VoiceStatus({ app, onOpen, peer }: { app: AppState; onOpen: () => void; peer?: string }) {
   const v = app.voice;
   if (v.state === 'idle') return null;
   const q = v.state === 'connecting' ? null : QUALITY[v.quality];
@@ -77,7 +85,7 @@ export function VoiceStatus({ app, onOpen }: { app: AppState; onOpen: () => void
           {q && v.rtt != null && (v.quality === 'bad' || v.rtt >= HIGH_PING) && <b className={'vs-ping ' + pingClass(v.rtt, v.quality)}>{v.rtt}{t(' мс')}</b>}
         </span>
         <span className="sub">
-          {app.serverById(v.server)?.channels.find((c) => c.kind === 'voice' && c.room === v.channel)?.name ?? t('Голосовой')} / {app.serverById(v.server)?.name}
+          {peer ? <DisplayName name={peer} global /> : <>{app.serverById(v.server)?.channels.find((c) => c.kind === 'voice' && c.room === v.channel)?.name ?? t('Голосовой')} / {app.serverById(v.server)?.name}</>}
         </span>
       </button>
       <button className="disconnect" title={t('Отключиться')} aria-label={t('Отключиться')} onClick={v.leave}>

@@ -1,7 +1,12 @@
+import { DirectChatList, DirectChatsProvider, DirectConversation, InviteFriendsHost, directSelectionKey } from '../features/chat/DirectChats';
+import { MobileIncomingCall } from '../layout/mobile/MobileCall';
 import { AppSkeleton } from '../shared/ui/Skeleton';
 import { useCallback, useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Login } from '../features/auth/Login';
+import { SettingsScreen } from '../features/settings/SettingsScreen';
+import { UserSettingsBody } from '../features/settings/UserSettings';
+import { USER_NAV, isUserSection, userNavOf, userSectionTitle, type UserSection } from '../features/settings/nav';
 import { UserMenuHost } from '../features/members/userMenu';
 import { ServerNicknamesContext } from '../features/members/Nick';
 import { ServerNicknameDialog } from '../features/members/ServerNickname';
@@ -16,9 +21,23 @@ import { localizeServer, SERVER_DELETED, SERVER_LEFT, SERVER_UPDATED, type Serve
 import { ConnBanner } from '../shared/ui/Toast';
 import { installSlidePick } from '../shared/slidePick';
 import { Backdrop } from './Backdrop';
-import { parseRoute, paths } from './router';
+import { parseRoute, paths, useUrlSync } from './router';
 import { animateSurfaces, LS_NAME, LS_SERVER, LS_THEME, lsGet, lsSet, useAppState, useIsMobile, useSystemTheme, type InitialMembers, type Theme, type ThemePref } from './useAppState';
 import { lang, onLang, t } from '../shared/i18n';
+
+function WithoutServers({ app, mobile, children }: { app: ReturnType<typeof useAppState>; mobile: boolean; children: React.ReactNode }) {
+  const [section, setSection] = useState<UserSection | null>(null);
+  useUrlSync(section ? paths.settings(section) : paths.chats(), (path) => {
+    const route = parseRoute(path);
+    setSection(route.name === 'settings' ? (isUserSection(route.section) ? route.section : 'account') : null);
+  }, false, true);
+  if (!section) return <>{children}</>;
+  return <SettingsScreen title={userSectionTitle(section)} overline={t('Настройки пользователя')}
+    nav={USER_NAV} section={section} active={userNavOf(section)} onSection={setSection} onClose={() => setSection(null)}>
+    {mobile && <MobileIncomingCall />}
+    <UserSettingsBody app={app} section={section} onSection={setSection} />
+  </SettingsScreen>;
+}
 
 function Shell(props: {
   me: Me;
@@ -37,9 +56,18 @@ function Shell(props: {
   const [, setShownLang] = useState(lang);
   useEffect(() => onLang(() => flushSync(() => setShownLang(lang))), []);
   return (
-    <>
+    <DirectChatsProvider app={app} mobile={mobile}>
+      <InviteFriendsHost app={app} />
       <ServerNicknamesContext.Provider value={app.serverNicknames}>
-        {mobile ? <Mobile app={app} onCreateServer={props.onCreateServer} /> : <Desktop app={app} onCreateServer={props.onCreateServer} />}
+        {!props.servers.length ? <WithoutServers app={app} mobile={mobile}><main className="main glass direct-standalone">
+          {mobile && <MobileIncomingCall />}
+          <div className="direct-standalone-actions">
+            <button className="btn btn-primary" onClick={props.onCreateServer}>{t('Создать сервер')}</button>
+            <button className="btn btn-secondary" onClick={props.logout}>{t('Выйти')}</button>
+          </div>
+          <DirectChatList app={app} />
+          {mobile ? <DirectConversation app={app} mobile /> : <div className="direct-standalone-room"><DirectConversation app={app} /></div>}
+        </main></WithoutServers> : mobile ? <Mobile app={app} onCreateServer={props.onCreateServer} /> : <Desktop app={app} onCreateServer={props.onCreateServer} />}
         <UserMenuHost app={app} />
       </ServerNicknamesContext.Provider>
       <ProfileHost app={app} />
@@ -47,7 +75,7 @@ function Shell(props: {
       <MessageAlerts app={app} />
       {app.connBanner && <ConnBanner text={app.connBanner} tone={app.connBanner.startsWith(t('Нет')) ? 'error' : 'warn'} />}
       {app.toast}
-    </>
+    </DirectChatsProvider>
   );
 }
 
@@ -214,6 +242,10 @@ function AppScreens() {
   }, []);
 
   const login = (user: Me) => {
+    if (!invite && !linkedServer) {
+      lsSet(directSelectionKey(user.id), 'friends');
+      history.replaceState(null, '', paths.chats());
+    }
     setSession(true);
     setMe(user);
   };
@@ -263,17 +295,7 @@ function AppScreens() {
   };
   return (
     <>
-      {servers.length ? (
-        <Shell key={`${me.id}-${shellVersion}`} me={me} servers={servers} initialMembers={shellVersion === 0 ? initialMembers : undefined} setMe={setMe} logout={logout} theme={theme} themePref={themePref} setTheme={setTheme} onCreateServer={() => setCreating(true)} />
-      ) : (
-        <div className="empty-state" style={{ position: 'fixed', inset: 0, justifyContent: 'center' }}>
-          <b>{t('Вы пока не состоите ни в одном сервере')}</b>
-          <div className="row">
-            <button className="btn btn-primary" onClick={() => setCreating(true)}>{t('Создать сервер')}</button>
-            <button className="btn btn-secondary" onClick={logout}>{t('Выйти')}</button>
-          </div>
-        </div>
-      )}
+      <Shell key={`${me.id}-${shellVersion}`} me={me} servers={servers} initialMembers={shellVersion === 0 ? initialMembers : undefined} setMe={setMe} logout={logout} theme={theme} themePref={themePref} setTheme={setTheme} onCreateServer={() => setCreating(true)} />
       {creating && <CreateServerDialog onCreated={openServer} onClose={() => setCreating(false)} />}
       {joinPath && <AcceptServerInvite key={joinPath} path={joinPath} direct={joinPath.startsWith('/api/servers/')} onJoined={openServer} onClose={() => {
         if (!servers.length) history.replaceState(null, '', '/');

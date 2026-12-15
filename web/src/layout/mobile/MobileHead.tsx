@@ -55,14 +55,14 @@ export function Head({
   return (
     <div className={'m-head' + (pop ? ' pop' : '')} ref={ref}>
       <button className={'pill-btn glass' + bumpCls} onPointerDown={(e) => springPointerDown(e, e.currentTarget)} onClick={(e) => springNavigate(e, onBack)} title={t('Назад')}>
-        <Icon name="back" />
+        <Icon name="back" size={24} />
       </button>
       <div
         className={'title-pill glass' + bumpCls + (onTitle ? ' tappable' : '')}
-        {...(onTitle && { role: 'button', tabIndex: 0, onPointerDown: (e: React.PointerEvent<HTMLElement>) => springPointerDown(e, e.currentTarget, .75), onClick: (e: React.MouseEvent<HTMLElement>) => springNavigate(e, onTitle, .75), onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
+        {...(onTitle && { role: 'button', tabIndex: 0, onPointerDown: (e: React.PointerEvent<HTMLElement>) => springPointerDown(e, e.currentTarget), onClick: (e: React.MouseEvent<HTMLElement>) => springNavigate(e, onTitle), onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
           if (e.key !== 'Enter' && e.key !== ' ') return;
           e.preventDefault();
-          springNavigate(e, onTitle, .75);
+          springNavigate(e, onTitle);
         } })}
       >
         {avatar}
