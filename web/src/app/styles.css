@@ -633,13 +633,14 @@ input, textarea { font: inherit; color: inherit; }
 
 .sidebar-scroll { padding: 12px; }
 .section-title { padding: 12px 8px 6px; font-size: 11px; font-weight: 600; }
-.channel { height: 36px; gap: 8px; padding: 8px 10px; margin-bottom: 2px; font-size: 14px; color: var(--text-secondary); }
-.channel svg { width: 20px; height: 20px; color: var(--text-muted); flex: none; }
+:root { --channel-inset: 10px; --channel-icon-size: 20px; }
+.channel { height: 36px; gap: 8px; padding: 8px var(--channel-inset); margin-bottom: 2px; font-size: 14px; color: var(--text-secondary); }
+.channel svg { width: var(--channel-icon-size); height: var(--channel-icon-size); color: var(--text-muted); flex: none; }
 .channel.on { background: var(--surface-selected); color: var(--text-primary); font-weight: 500; }
 .channel.on svg { color: var(--accent-cyan); }
 html[data-theme='light'][data-glass='off'] .sidebar .channel.on { background: #dce7f3; }
 .voice-users { padding: 0; gap: 2px; }
-.voice-user { height: 36px; padding: 4px 8px 4px 32px; gap: 8px; font-size: 14px; }
+.voice-user { height: 36px; padding: 4px 8px 4px calc(var(--channel-inset) + var(--channel-icon-size) / 2); gap: 8px; font-size: 14px; }
 
 .voice-status { margin: 0 8px 8px; padding: 10px 8px 10px 12px; background: var(--panel-bg); border: 1px solid var(--header-stroke); }
 .user-panel {
@@ -1056,7 +1057,7 @@ html[data-theme='light']:not([data-glass='on']) :is(.roles-panel, .perms-panel) 
   .roles-layout > .roles-panel { width: auto; min-height: 0; }
 }
 
-.voice-user { height: 36px; padding: 4px 8px 4px 32px; gap: 8px; border-radius: 10px; font-size: 14px; }
+.voice-user { border-radius: 10px; }
 .voice-user .name { font-weight: 400; }
 .voice-user .name.speaking { font-weight: 500; }
 .voice-user .flags { gap: 8px; color: var(--text-secondary); }
@@ -1638,10 +1639,8 @@ html[data-theme='light']:not([data-glass='on']) :is(.roles-panel, .perms-panel) 
 
 [data-theme='light'] .bubble {
   background: linear-gradient(#fff, #fff) padding-box, linear-gradient(var(--el-edge), var(--el-edge)) border-box;
-  filter: drop-shadow(0 1px 1.5px #1a33501a);
 }
 [data-theme='light'] .bubble::after { background: #fff; }
-[data-theme='light'] .msg.mine .bubble { filter: drop-shadow(0 2px 4px #1e6bff2e); }
 [data-theme='light'] .date-pill { box-shadow: var(--el-shadow); border-color: var(--el-edge); }
 
 [data-theme='light'] .tile { background: #ffffffd9; border-color: var(--el-edge); box-shadow: var(--el-shadow); }
@@ -1877,7 +1876,7 @@ html[data-theme='light']:not([data-glass='on']) :is(.roles-panel, .perms-panel) 
 }
 .mc-note::placeholder { color: var(--text-muted); }
 
-.member-card.sheet { transition: height .38s cubic-bezier(.22, .9, .25, 1), transform .22s ease; will-change: height; }
+.member-card.sheet { transition: height .38s cubic-bezier(.22, .9, .25, 1), transform .22s ease; }
 .member-card.sheet.expanded { top: auto; max-height: none; }
 .member-card.sheet.dragging { transition: none; }
 
@@ -2140,10 +2139,6 @@ html[data-keyboard] .member-card.sheet {
   box-shadow: var(--glass-el-shadow), inset 0 0 0 2px var(--accent-cyan);
 }
 
-.bubble { box-shadow: inset 0 1px 0 #ffffff14; filter: drop-shadow(0 4px 8px #00000038); }
-.msg.mine .bubble { box-shadow: inset 0 1px 0 #ffffff33; filter: drop-shadow(0 4px 10px #1e6bff33); }
-[data-theme='light'] .bubble { box-shadow: inset 0 1px 0 #fff; filter: drop-shadow(0 1px 1.5px #1a33501a) drop-shadow(0 4px 8px #1a335014); }
-[data-theme='light'] .msg.mine .bubble { box-shadow: inset 0 1px 0 #ffffff40; filter: drop-shadow(0 2px 6px #1e6bff33); }
 
 @media (max-width: 768px), (pointer: coarse) and (max-height: 520px) {
   .toast { bottom: max(calc(env(safe-area-inset-bottom, 0px) + 92px), var(--toast-clearance, 0px)); }
@@ -2223,7 +2218,6 @@ html[data-keyboard] .member-card.sheet {
 .rail-home.on::after { display: none; }
 
 .bubble, .msg.mine .bubble, [data-theme='light'] .bubble, [data-theme='light'] .msg.mine .bubble { box-shadow: none; filter: none; }
-[data-theme='light'] .bubble, [data-theme='light'] .msg.mine .bubble { filter: drop-shadow(0 1px 2px #1a33501a); }
 .date-pill, [data-theme='light'] .date-pill { box-shadow: none; margin: 14px 0; }
 
 .rail.glass, .sidebar.glass, .members.glass, .main.glass, .side-chat.glass, .m-members-list { border: 0; }
@@ -2363,7 +2357,6 @@ html[data-keyboard] .member-card.sheet {
 [data-theme='light'] .bubble {
   background: linear-gradient(#fff, #fff) padding-box, linear-gradient(var(--bubble-edge-l), var(--bubble-edge-l)) border-box;
   --tail-edge-bg: linear-gradient(var(--bubble-edge-l), var(--bubble-edge-l));
-  filter: drop-shadow(0 1px 3px #1a335012);
 }
 [data-theme='light'] .msg.mine .bubble {
   background: linear-gradient(90deg, var(--bubble-mine-start), var(--bubble-mine-end)) padding-box, var(--bubble-edge-mine) border-box;
@@ -2656,7 +2649,7 @@ html[data-keyboard] .member-card.sheet {
   to { clip-path: circle(var(--vt-end) at var(--vt-x) var(--vt-y)); }
 }
 
-.m-full-voice { transition: background-color .34s ease, backdrop-filter .34s ease, -webkit-backdrop-filter .34s ease; }
+.m-full-voice { transition: background-color .34s ease; }
 .m-app.glass-chat .m-full-voice.with-chat { background: transparent; backdrop-filter: none; }
 .m-voice { transition: opacity .2s ease; }
 .m-voice.covered { opacity: 0; visibility: hidden; transition: opacity .2s ease, visibility 0s linear .2s; }
@@ -2955,10 +2948,6 @@ svg.flip path { stroke-width: 2.3; }
 .sys-row .date-pill.sys-note, [data-theme='light'] .sys-row .date-pill.sys-note { margin: 0; padding: 3px 10px; }
 .chat-scroll > .sys-row { margin: -1px 0; }
 
-.backdrop .bd-ring.m { transition: opacity .35s ease; }
-body.m-chat-open .backdrop .bd-ring.m { opacity: .35; }
-[data-theme='light'] body.m-chat-open .backdrop .bd-ring.m,
-body.m-chat-open[data-theme='light'] .backdrop .bd-ring.m { opacity: .7; }
 .sys-row .sn-r { max-width: min(100%, 240px); }
 .sys-row .sn-l { max-width: min(100%, 160px); }
 
@@ -3192,9 +3181,6 @@ button.m-call-text .where :is(.ch, .sv) { white-space: inherit; }
 }
 .chat.with-pin .chat-scroll { -webkit-mask-image: linear-gradient(transparent 0, #000 22px); mask-image: linear-gradient(transparent 0, #000 22px); }
 .m-stage .m-full .chat.with-pin .chat-scroll { padding-top: calc(76px + 56px + var(--call-h, 0px)); -webkit-mask-image: none; mask-image: none; }
-.backdrop .bd-ring.m, body.m-chat-open .backdrop .bd-ring.m { opacity: .35; transition: none; }
-[data-theme='light'] .backdrop .bd-ring.m, [data-theme='light'] body.m-chat-open .backdrop .bd-ring.m,
-body[data-theme='light'] .backdrop .bd-ring.m { opacity: .7; }
 .m-slide:not(.m-quiet) .chat > .composer { animation: head-hold-in var(--screen-enter, 160ms ease-out); }
 .m-slide:not(.m-quiet) .chat > .composer > * { animation: head-pop-in .24s cubic-bezier(.2, .8, .2, 1) .08s backwards; }
 .m-slide:not(.m-quiet) .chat > .composer > :first-child { transform-origin: left center; }
@@ -3254,10 +3240,10 @@ body[data-theme='light'] .backdrop .bd-ring.m { opacity: .7; }
 .tab-ico .avatar { font-size: 11px !important; }
 
 .m-servers .sidebar .section-title.overline { font-size: 12px; padding: 14px 12px 8px; }
-.m-servers .sidebar .channel { height: 46px; gap: 12px; padding: 0 12px; font-size: 16px; border-radius: 14px; margin-bottom: 2px; }
+.m-servers .sidebar { --channel-inset: 12px; --channel-icon-size: 23px; }
+.m-servers .sidebar .channel { height: 46px; gap: 12px; padding-block: 0; font-size: 16px; border-radius: 14px; margin-bottom: 2px; }
 .m-servers .sidebar-scroll { scrollbar-gutter: stable; }
-.m-servers .sidebar .channel svg { width: 23px; height: 23px; }
-.m-servers .sidebar .voice-users { padding: 2px 0 8px 34px; gap: 3px; }
+.m-servers .sidebar .voice-users { padding-block: 2px 8px; gap: 3px; }
 .m-servers .sidebar .voice-user { height: 42px; gap: 12px; font-size: 16px; border-radius: 12px; }
 .m-servers .sidebar .voice-user .avatar { width: 32px !important; height: 32px !important; font-size: 12px !important; }
 .m-servers .sidebar .voice-user .flags svg { width: 18px; height: 18px; }
@@ -3278,24 +3264,24 @@ body[data-theme='light'] .backdrop .bd-ring.m { opacity: .7; }
 }
 
 @keyframes glass-pop-in {
-  0% { opacity: 0; transform: scale(.6); backdrop-filter: blur(0) saturate(1); }
+  0% { opacity: 0; transform: scale(.6); }
   70% { opacity: 1; transform: scale(1.03); }
   100% { opacity: 1; transform: none; }
 }
 @keyframes glass-pop-out {
   from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: scale(.7); backdrop-filter: blur(0) saturate(1); }
+  to { opacity: 0; transform: scale(.7); }
 }
 .m-head.pop > * { animation-name: glass-pop-in; animation-duration: .4s; }
 .m-head.pop > .group.gone { animation: none; }
 .m-slide.out > .m-head > * { animation: glass-pop-out .2s cubic-bezier(.4, 0, 1, 1) forwards !important; }
 @keyframes composer-rise {
-  0% { opacity: 0; transform: translateY(22px); backdrop-filter: blur(0) saturate(1); }
+  0% { opacity: 0; transform: translateY(22px); }
   100% { opacity: 1; transform: none; }
 }
 @keyframes composer-sink {
   from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: translateY(18px); backdrop-filter: blur(0) saturate(1); }
+  to { opacity: 0; transform: translateY(18px); }
 }
 .m-slide:not(.m-quiet) .chat > .composer > * { animation: composer-rise .38s cubic-bezier(.2, .8, .2, 1) .12s backwards; }
 .m-slide:not(.m-quiet) .chat > .composer > :last-child { animation-delay: .17s; }
@@ -3341,10 +3327,6 @@ html.boot *:not(.backdrop *), html.boot *:not(.backdrop *)::before, html.boot *:
 .m-slide:not(.m-quiet) > .m-head.pop::before { animation: shade-in-late .5s ease both; }
 .m-slide.out > .m-head::before { animation: head-fade-out .1s ease forwards; }
 
-:root:not([data-theme='light']) .backdrop .bd-ring.m,
-:root:not([data-theme='light']) body.m-chat-open .backdrop .bd-ring.m { opacity: .55; }
-[data-theme='light'] .backdrop .bd-ring, [data-theme='light'] .backdrop .bd-ring.m,
-[data-theme='light'] body.m-chat-open .backdrop .bd-ring.m { opacity: .85; }
 
 [data-theme='light'][data-glass='on'] .app.glass-voice .main.glass.main-voice, [data-theme='light'] .app.glass-voice .main.main-voice {
   background: color-mix(in srgb, var(--voice-glass-tint) 27.84%, transparent); backdrop-filter: blur(4px);
@@ -3572,10 +3554,10 @@ html[data-theme][data-glass='on'] .pin-banner { background: color-mix(in srgb, v
 html[data-theme='light'][data-glass='on'] .pin-banner { background: #ffffffd1; }
 
 .backdrop svg { transition: opacity .45s ease; }
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop svg { opacity: 0; }
+html[data-backdrop='off'] body:not([data-signin]) .backdrop svg { opacity: 0; }
 .backdrop { transition: background-color .45s ease; }
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop { background: #10233a; }
-html[data-backdrop='off'][data-theme='light'] body:not(:has(.signin)) .backdrop { background: #dfe8f2; }
+html[data-backdrop='off'] body:not([data-signin]) .backdrop { background: #10233a; }
+html[data-backdrop='off'][data-theme='light'] body:not([data-signin]) .backdrop { background: #dfe8f2; }
 html.glass-anim :is(.rail, .sidebar, .members, .main, .side-chat, .settings-nav, .settings-body, .m-list, .m-members-list, .tabbar,
   .m-head .glass, .m-call, .m-call-pill, .user-panel, .voice-status, .composer .field, .composer .round, .date-pill, .pin-banner, .controls, .to-bottom, .glass,
   .card, .input, .theme-card, .btn-secondary, .bubble, .chat, .m-settings, .m-full, .msg-menu, .m-menu, .acct-menu, .dialog, .tile, .m-item, .channel, body) {
@@ -3920,32 +3902,14 @@ html[data-theme='light'][data-glass='on'] { --set-shade: color-mix(in srgb, #f4f
 
 .user-panel > .avatar::before { inset: 0; border: 0; box-shadow: inset 0 0 0 2px var(--speaking), inset 0 0 0 3px #0a1a2e80; }
 
-html:not([data-theme='light']) body:has(.signin) .backdrop .bd-ring:not(.m) { opacity: .55; }
 
 html[data-vt] .backdrop .bd-ring, html[data-vt] .backdrop .bd-ring.m { transition: none !important; }
 
-.backdrop, html[data-backdrop='off'] body:not(:has(.signin)) .backdrop { background: transparent !important; }
-.backdrop .bd-layer {
-  position: absolute; inset: 0; background: var(--bg-base); will-change: opacity;
-  transition: opacity .6s ease, visibility 0s linear 0s !important;
-}
+.backdrop { background: transparent !important; }
+.backdrop .bd-layer { position: absolute; inset: 0; background: var(--bg-base); }
 .backdrop .bd-layer svg { width: 100%; height: 100%; display: block; }
-.backdrop .bd-layer.light { opacity: 0; visibility: hidden; transition: opacity .6s ease, visibility 0s linear .6s !important; }
-html[data-theme='light'] .backdrop .bd-layer.light { opacity: 1; visibility: visible; transition: opacity .6s ease, visibility 0s linear 0s !important; }
-html[data-theme='light'] .backdrop .bd-layer.dark { visibility: hidden; transition: visibility 0s linear .6s !important; }
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop .bd-layer.dark { background: #10233a; }
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop .bd-layer.light { background: #dfe8f2; }
 .backdrop .bd-ring, .backdrop .bd-ring.m { transition: none !important; }
-.backdrop .bd-layer.dark .bd-ring:not(.m) { opacity: .35 !important; }
-body:has(.signin) .backdrop .bd-layer.dark .bd-ring:not(.m) { opacity: .55 !important; }
-.backdrop .bd-layer.dark .bd-ring.m { opacity: .55 !important; }
-.backdrop .bd-layer.light .bd-ring { opacity: .85 !important; }
 .backdrop stop { transition: none !important; }
-
-.backdrop .bd-layer { transition: opacity .9s cubic-bezier(.35, 0, .2, 1), visibility 0s linear 0s !important; }
-.backdrop .bd-layer.light { transition: opacity .9s cubic-bezier(.35, 0, .2, 1), visibility 0s linear .9s !important; }
-html[data-theme='light'] .backdrop .bd-layer.light { transition: opacity .9s cubic-bezier(.35, 0, .2, 1), visibility 0s linear 0s !important; }
-html[data-theme='light'] .backdrop .bd-layer.dark { transition: visibility 0s linear .9s !important; }
 
 .unread-badge {
   max-width: 34px; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; line-height: 1;
@@ -4025,14 +3989,11 @@ html.boot .unread-badge { animation: none; }
 .msg:has(+ .new-line.closing.joining) > .bubble,
 .new-line.closing.joining + .msg > .bubble { transition: border-radius .28s ease; }
 
-html[data-vt] .backdrop .bd-layer, html[data-vt] .backdrop .bd-layer.light,
-html[data-vt][data-theme='light'] .backdrop .bd-layer.light, html[data-vt][data-theme='light'] .backdrop .bd-layer.dark { transition: none !important; }
 
-.backdrop .bd-layer.one { opacity: 1 !important; visibility: visible !important; will-change: auto; transition: none !important; }
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop .bd-layer.one { background: #10233a; }
-html[data-backdrop='off'][data-theme='light'] body:not(:has(.signin)) .backdrop .bd-layer.one { background: #dfe8f2; }
+html[data-backdrop='off'] body:not([data-signin]) .backdrop .bd-layer.one { background: #10233a; }
+html[data-backdrop='off'][data-theme='light'] body:not([data-signin]) .backdrop .bd-layer.one { background: #dfe8f2; }
 html:not([data-theme='light']) .backdrop .bd-layer.one .bd-ring:not(.m) { opacity: .35 !important; }
-html:not([data-theme='light']) body:has(.signin) .backdrop .bd-layer.one .bd-ring:not(.m) { opacity: .55 !important; }
+html:not([data-theme='light']) body[data-signin] .backdrop .bd-layer.one .bd-ring:not(.m) { opacity: .55 !important; }
 html:not([data-theme='light']) .backdrop .bd-layer.one .bd-ring.m { opacity: .55 !important; }
 html[data-theme='light'] .backdrop .bd-layer.one .bd-ring { opacity: .85 !important; }
 
@@ -4047,10 +4008,7 @@ html.glass-anim body { transition: background-color .45s ease !important; }
   background: none; box-shadow: none; padding: 0;
 }
 
-.backdrop .bd-layer.one { transition: background-color .45s ease !important; }
-.backdrop .bd-layer.one > svg { transition: opacity .45s ease !important; }
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop .bd-layer.one > svg { opacity: 0; }
-html[data-vt] .backdrop .bd-layer.one, html[data-vt] .backdrop .bd-layer.one > svg { transition: none !important; }
+html[data-backdrop='off'] body:not([data-signin]) .backdrop .bd-layer.one > svg { opacity: 0; }
 
 .profile-backdrop { animation: pm-fade .18s ease; }
 .profile-modal {
@@ -4095,7 +4053,7 @@ html[data-vt] .backdrop .bd-layer.one, html[data-vt] .backdrop .bd-layer.one > s
   .pm-actions { flex-wrap: wrap; }
 }
 @keyframes pm-up { from { transform: translateY(40px); opacity: 0; } }
-.backdrop .bd-layer.one > svg { will-change: opacity; transform: translateZ(0); transition: opacity .6s cubic-bezier(.4, 0, .2, 1) !important; }
+.backdrop .bd-layer.one > svg { transform: translateZ(0); transition: opacity .6s cubic-bezier(.4, 0, .2, 1) !important; }
 .backdrop .bd-layer.one { transition: background-color .6s cubic-bezier(.4, 0, .2, 1) !important; }
 html[data-vt] .backdrop .bd-layer.one, html[data-vt] .backdrop .bd-layer.one > svg { transition: none !important; }
 
@@ -4153,7 +4111,7 @@ html[data-theme='light'] {
   --bubble-l-bg: linear-gradient(#fff, #fff); --bubble-l-low: #fff;
   --bubble-l-sheen: inset 0 1px 0 #fff, inset 0 12px 14px -12px #8fd0ff4d, inset 0 -14px 18px -16px #1a335021;
 }
-[data-theme='light'] .chat-scroll .msg:not(.mine) .bubble { box-shadow: var(--bubble-l-sheen); }
+[data-theme='light'] .chat-scroll .msg:not(.mine) .bubble { box-shadow: var(--bubble-l-sheen), 0 1px 6px #1a335012; }
 [data-theme='light'] .chat-scroll .msg:not(.mine) .bubble {
   background: var(--bubble-l-bg) padding-box, var(--bubble-edge-l-grad) border-box;
   --tail-edge-bg: var(--bubble-edge-l-grad);
@@ -4715,21 +4673,12 @@ html:not([data-glass='on']) .pm-avatar .avatar > .status-dot {
 .pin-banner .pb-thumb { width: 34px; height: 34px; cursor: pointer; }
 
 /*
-  Backdrop performance on phones: any animation inside the SVG recomputes the torus blur every frame.
-  On phones the SVG is static and the motion is a transform of the whole layer (GPU compositing).
-  When the backdrop or glows are off their animations pause and the SVG stops rendering after the fade.
+  Keep the mobile SVG static so scrolling never animates its blur.
 */
 .backdrop .bd-layer.m .bd-torus, .backdrop .bd-layer.m .bd-glow { animation: none !important; }
-/*
-  The layer stays composited (transform + opacity): toggling only changes opacity without re-blurring,
-  and the sway freezes in place instead of jumping back mid-fade.
-*/
-.backdrop .bd-layer.m > svg { animation: bd-sway 26s ease-in-out infinite; will-change: transform, opacity; transform: scale(1.03); }
-html[data-backdrop='off'] .backdrop .bd-layer.m > svg { animation-play-state: paused; }
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop .bd-layer.m > svg { visibility: visible; }
-@keyframes bd-sway { 0%, 100% { transform: scale(1.03) translate(0, 0); } 50% { transform: scale(1.07) translate(-6px, -10px); } }
+.backdrop .bd-layer.m > svg { transform: scale(1.03); }
 .backdrop .bd-layer.one > svg { transition: opacity .45s ease, visibility 0s !important; }
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop .bd-layer.one > svg { visibility: hidden; transition: opacity .45s ease, visibility 0s .45s !important; }
+html[data-backdrop='off'] body:not([data-signin]) .backdrop .bd-layer.one > svg { visibility: hidden; transition: opacity .45s ease, visibility 0s .45s !important; }
 html[data-backdrop='off'] .backdrop *, html:not([data-glows='on']) .backdrop .bd-glow,
 .backdrop .bd-layer.hold, .backdrop .bd-layer.hold * { animation-play-state: paused !important; }
 /* The live background freezes while the theme or the background switches: every frame of its sway and glows makes
@@ -5060,15 +5009,14 @@ html[data-land] .m-full .msg { max-width: min(560px, 70%); }
   Safari evicts fully transparent layers, so enabling the torus recomputed its blur and the first frames lagged.
   Near-zero opacity keeps the layer ready.
 */
-html[data-backdrop='off'] body:not(:has(.signin)) .backdrop .bd-layer.m > svg { opacity: .001 !important; }
+html[data-backdrop='off'] body:not([data-signin]) .backdrop .bd-layer.m > svg { opacity: .001 !important; }
 .backdrop .bd-layer { transition: background-color .45s ease; }
 
 .m-servers-row > .srv-stack { overflow: visible; }
 .m-servers-row > .srv-stack:has(> .srv-out) { overflow: hidden; }
 
-.backdrop .bd-layer.m > svg { animation: none !important; }
 .backdrop .bd-layer.m, html[data-backdrop='off'] .backdrop .bd-layer.m { transition: background-color .7s cubic-bezier(.4, 0, .2, 1) !important; }
-.backdrop .bd-layer.m > svg, html[data-backdrop='off'] body:not(:has(.signin)) .backdrop .bd-layer.m > svg { transition: opacity .7s cubic-bezier(.4, 0, .2, 1) !important; }
+.backdrop .bd-layer.m > svg, html[data-backdrop='off'] body:not([data-signin]) .backdrop .bd-layer.m > svg { transition: opacity .7s cubic-bezier(.4, 0, .2, 1) !important; }
 html[data-vt] .backdrop .bd-layer.m, html[data-vt] .backdrop .bd-layer.m > svg { transition: none !important; }
 
 /* Phone sliders: Safari puts the thumb center right on the track edge and clipped it; the track is inset so the thumb fits. */
@@ -5860,7 +5808,7 @@ html:not([data-theme='light']) .chat-scroll .msg.g-cont:not(.mine) .bubble {
 html[data-theme='light'] .chat-scroll .msg.g-cont:not(.mine) .bubble {
   background: var(--bubble-l-bg) padding-box, var(--edge-cont) border-box;
 }
-/* Grouped bubbles keep the one window-wide gradient (see paintNow in MessageList). */
+/* Grouped bubbles keep the one window-wide gradient (see paintGrad in MessageList). */
 html .chat-scroll .msg.mine.g-cont .bubble {
   background: var(--mine-window-gradient) padding-box, var(--edge-cont-mine) border-box;
 }
@@ -6698,7 +6646,7 @@ html[data-theme][data-glass='on'] .controls-bar > .controls { box-shadow: var(--
 .direct-call-half::before {
   content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: color-mix(in srgb, var(--direct-call-tint, var(--bg-chat)) 50%, transparent);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(28px) saturate(1.8);
 }
 [data-theme='light'] .glass-voice .direct-call-half { --direct-call-tint: var(--voice-glass-tint); }
 .m-full.with-direct-call .direct-call-half::before {
@@ -6740,9 +6688,7 @@ html[data-theme='light'] :is(.app.glass-chat .main, .main).with-direct-call :is(
 }
 .direct-call-half + .chat .chat-scroll {
   margin-top: calc(-1 * var(--direct-call-scroll-offset));
-  filter: var(--call-filter, none);
 }
-.direct-call-mask { position: absolute; pointer-events: none; }
 .direct-call-half + .chat:not(.with-pin) .chat-scroll { padding-top: calc(var(--direct-call-scroll-offset) + 24px); }
 .direct-call-half + .chat.with-pin .chat-scroll { padding-top: calc(var(--direct-call-scroll-offset) + 68px); }
 .m-stage .m-full-chat .direct-call-half + .chat.with-pin .chat-scroll { padding-top: calc(var(--direct-call-scroll-overlap, 0px) + 56px); }
@@ -6880,6 +6826,9 @@ html[data-theme='light'] :is(.app.glass-chat .main, .main).with-direct-call :is(
   grid-column: 1 / -1; justify-self: center; width: calc((100% - 8px) / 2);
 }
 :is(.direct-call-stage, .direct-call-preview) .tile::after { content: none; }
+:root[data-theme='light'] .direct-call-stage .direct-call-tiles > .tile.novideo:not(:fullscreen) {
+  background-color: var(--direct-call-tint, var(--bg-chat));
+}
 :root:not([data-theme='light']) :is(.direct-call-stage, .direct-call-preview) .tile.novideo:not(:fullscreen) {
   background-color: var(--bg-chat);
 }

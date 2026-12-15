@@ -301,13 +301,6 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   const quiet = useRef(new Set<string>());
   const firstApply = useRef(true);
   const slide = (key: string) => (leaving === key ? ' m-slide out' : ' m-slide' + (quiet.current.has(key) ? ' m-quiet' : ''));
-  // Chat or voice open: dim the torus. body:has(...) used to do this, but that rule made the browser restyle the whole
-  // page on every node insertion and chat history loading stuttered on phones.
-  useLayoutEffect(() => {
-    const on = !!document.querySelector('.m-full-chat:not(.out), .m-full-voice:not(.out)');
-    if (document.body.classList.contains('m-chat-open') !== on) document.body.classList.toggle('m-chat-open', on);
-  });
-  useEffect(() => () => document.body.classList.remove('m-chat-open'), []);
   /**
    * Lower screen: fades out while the upper one slides in and fades in while it slides out
    * (otherwise it visibly vanishes through the transparent background).

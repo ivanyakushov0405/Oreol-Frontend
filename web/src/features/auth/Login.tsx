@@ -21,6 +21,10 @@ function usernameError(name: string) {
 }
 
 export function Login({ onLogin }: { onLogin: (user: Me) => void }) {
+  useLayoutEffect(() => {
+    document.body.dataset.signin = '';
+    return () => { delete document.body.dataset.signin; };
+  }, []);
   const [mode, setMode] = useState<Mode>('login');
   const [busy, setBusy] = useState(false);
 

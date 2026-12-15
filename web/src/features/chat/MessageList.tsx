@@ -426,47 +426,30 @@ function MessageListImpl({
   /** Scroll speed (px per ms, negative upwards) and whether a finger is on the list: see glide(). */
   const motion = useRef({ top: 0, t: 0, v: 0, touch: false });
   const rest = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight);
-  // One own-message gradient for the whole chat window: each bubble gets its position (--by, --bh) and the window
-  // its height (--vh). background-attachment: fixed used to do this, but it broke while the screen slid in
-  // (transform) and every bubble flashed its own gradient.
-  const gradRaf = useRef(0);
-  const paintGrad = (now = false) => {
-    if (now) {
-      cancelAnimationFrame(gradRaf.current);
-      gradRaf.current = 0;
-      paintNow();
-      return;
-    }
-    if (gradRaf.current) return;
-    gradRaf.current = requestAnimationFrame(() => {
-      gradRaf.current = 0;
-      paintNow();
-    });
-  };
-  const paintNow = (all = false) => {
-    const el = ref.current;
-    if (!el) return;
-    // Measure everything first, then write: interleaving reads and writes forced a layout per own message
-    // on every scroll frame.
-    const box = el.getBoundingClientRect();
+  // Layout offsets ignore the transforms used by message and screen animations.
+  const gradient = useRef<{ bubble: HTMLElement; top: number; height: number; by: number }[]>([]);
+  const paintGrad = (el: HTMLElement, measure = false) => {
     const h = el.clientHeight;
-    const bubbles = el.querySelectorAll<HTMLElement>('.msg.mine .bubble');
-    const rects = Array.from(bubbles, (b) => b.getBoundingClientRect());
-    if (el.style.getPropertyValue('--vh') !== h + 'px') el.style.setProperty('--vh', h + 'px');
-    const margin = h; // While scrolling only visible and nearby bubbles are updated; the rest get values when they come close.
-    bubbles.forEach((b, i) => {
-      const r = rects[i];
-      const y = Math.round(r.top - box.top);
-      // All bubbles on the first layout, otherwise their tails stay empty.
-      const has = b.style.getPropertyValue('--by') !== '';
-      if (!all && has && (r.bottom < box.top - margin || r.top > box.bottom + margin)) return;
-      const by = String(y);
-      const bh = String(Math.round(r.height));
-      if (b.style.getPropertyValue('--by') !== by) b.style.setProperty('--by', by);
-      if (b.style.getPropertyValue('--bh') !== bh) b.style.setProperty('--bh', bh);
-    });
+    const scroll = el.scrollTop;
+    if (measure) {
+      gradient.current = Array.from(el.querySelectorAll<HTMLElement>(':scope > .msg.mine > .bubble'), (bubble) => ({
+        bubble,
+        top: bubble.parentElement!.offsetTop + bubble.offsetTop,
+        height: bubble.offsetHeight,
+        by: NaN,
+      }));
+      if (el.style.getPropertyValue('--vh') !== h + 'px') el.style.setProperty('--vh', h + 'px');
+    }
+    for (const row of gradient.current) {
+      // Outside the viewport keep the nearest stop, including the tail. Only visible bubbles move along the gradient.
+      const by = Math.max(-row.height, Math.min(h, Math.round(row.top - scroll)));
+      if (by === row.by) continue;
+      const style = row.bubble.style;
+      if (measure && style.getPropertyValue('--bh') !== String(row.height)) style.setProperty('--bh', String(row.height));
+      if (!measure || style.getPropertyValue('--by') !== String(by)) style.setProperty('--by', String(by));
+      row.by = by;
+    }
   };
-  useEffect(() => () => cancelAnimationFrame(gradRaf.current), []);
   const sizeHead = (el: HTMLElement) => {
     const t = head.current;
     if (!t) return;
@@ -756,7 +739,7 @@ function MessageListImpl({
     }
     if (el) prevTop.current = { id: first, h: el.scrollHeight };
     report();
-    paintGrad(true);
+    if (el) paintGrad(el, true);
     // Also once the row window is ready: a list mounted with messages already loaded (a chat reopened on the phone)
     // gets it a render later, and without this its first screen was never placed and nothing was marked read.
   }, [messages, !!cur, sent, room, ready]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -778,7 +761,7 @@ function MessageListImpl({
       else if (centering.current === roomRef.current) centerNew(el);
       if (stick.current) el.scrollTop = rest(el);
       report();
-      paintGrad(true);
+      paintGrad(el, true);
     };
     const pin = () => {
       // While the call widget animates, the padding changes every frame: only keep the bottom pinned (cheap)
@@ -1295,7 +1278,7 @@ function MessageListImpl({
         if (prevTop.current) prevTop.current.h = el.scrollHeight;
         cancelPress();
         report();
-        paintGrad(true);
+        paintGrad(el);
         saveSpot();
       }}
     >

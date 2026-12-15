@@ -5,7 +5,7 @@ import type { RosterEntry } from '../voice/useVoice';
 import { savedDirectCall, useDirectCall, type CallEvent } from '../voice/useDirectCall';
 import { ChatHeaderActions, ChatNotificationsAction } from './ChatHeaderActions';
 import { ChatInfo } from './ChatInfo';
-import { useCallback, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { paths } from '../../app/router';
 import { CallTorus } from '../../app/Backdrop';
 import { Head } from '../../layout/mobile/MobileHead';
@@ -573,138 +573,20 @@ function DirectCallDivider({ panel, mobile }: { panel: RefObject<HTMLDivElement>
 }
 
 function DirectCallSplit({ children, panel }: { children: ReactNode; panel: RefObject<HTMLDivElement> }) {
-  const maskId = `direct-call-mask-${useId().replace(/:/g, '')}`;
-  const mask = useRef<SVGMaskElement>(null);
-  const maskBackground = useRef<SVGRectElement>(null);
-  const maskHoles = useRef<SVGGElement>(null);
-  const blurArea = useRef<SVGFEColorMatrixElement>(null);
-  const clearArea = useRef<SVGFEOffsetElement>(null);
-
   useLayoutEffect(() => {
     const element = panel.current;
     const layout = element?.parentElement;
-    const chat = element?.nextElementSibling;
-    const tileMask = mask.current;
-    const background = maskBackground.current;
-    const holes = maskHoles.current;
-    if (!element || !layout || !(chat instanceof HTMLElement) || !tileMask || !background || !holes) return;
-    chat.style.setProperty('--call-filter', `url("#${maskId}-blur")`);
-
-    let frame = 0;
-    let scroller: HTMLElement | null = null;
-    const tiles = new Map<HTMLElement, SVGRectElement>();
-    const maskUrl = `url("#${maskId}")`;
-    const paint = () => {
-      frame = 0;
-      if (!scroller) return;
-      const { left, top, width, height } = scroller.getBoundingClientRect();
-      if (!width || !height) return;
-      const localWidth = scroller.offsetWidth;
-      const localHeight = scroller.offsetHeight;
-      const scaleX = localWidth / width;
-      const scaleY = localHeight / height;
-      const edge = Math.max(0, Math.min(localHeight, (element.getBoundingClientRect().bottom - top) * scaleY));
-      blurArea.current?.setAttribute('height', String(edge));
-      clearArea.current?.setAttribute('y', String(edge));
-      for (const shape of [tileMask, background]) {
-        shape.setAttribute('width', String(localWidth));
-        shape.setAttribute('height', String(localHeight));
-      }
-      for (const [tile, hole] of tiles) {
-        const rect = tile.getBoundingClientRect();
-        hole.setAttribute('x', String((rect.left - left) * scaleX));
-        hole.setAttribute('y', String((rect.top - top) * scaleY));
-        hole.setAttribute('width', String(rect.width * scaleX));
-        hole.setAttribute('height', String(rect.height * scaleY));
-      }
-
-      if (tiles.size) {
-        if (!scroller.style.maskImage) scroller.style.maskImage = maskUrl;
-      } else {
-        scroller.style.removeProperty('mask-image');
-      }
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(paint);
-    };
-    const sync = () => {
-      layout.style.setProperty('--direct-call-overlap', `${element.offsetHeight}px`);
-      schedule();
-    };
+    if (!element || !layout) return;
+    const sync = () => layout.style.setProperty('--direct-call-overlap', element.offsetHeight + 'px');
     const size = new ResizeObserver(sync);
-    const watchScroller = () => {
-      const next = chat.querySelector<HTMLElement>('.chat-scroll');
-      if (scroller !== next) {
-        if (scroller) {
-          size.unobserve(scroller);
-          scroller.style.removeProperty('mask-image');
-        }
-        scroller = next;
-        if (scroller) size.observe(scroller);
-        schedule();
-      }
-    };
-    const watchTiles = () => {
-      const next = new Set(element.querySelectorAll<HTMLElement>('.direct-call-tiles > .tile'));
-      for (const [tile, hole] of tiles) {
-        if (next.has(tile)) continue;
-        size.unobserve(tile);
-        hole.remove();
-        tiles.delete(tile);
-      }
-      for (const tile of next) {
-        if (tiles.has(tile)) continue;
-        const hole = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-        hole.setAttribute('rx', '20');
-        hole.setAttribute('fill', 'black');
-        holes.append(hole);
-        tiles.set(tile, hole);
-        size.observe(tile);
-      }
-      schedule();
-    };
     size.observe(element);
     sync();
-    watchScroller();
-    watchTiles();
-    const messages = new MutationObserver(watchScroller);
-    messages.observe(chat, { childList: true, subtree: true });
-    const stage = element.firstElementChild;
-    const stageChanges = new MutationObserver(watchTiles);
-    if (stage) stageChanges.observe(stage, { childList: true, subtree: true });
-    element.addEventListener('scroll', schedule, true);
-    element.addEventListener('animationend', schedule);
     return () => {
-      cancelAnimationFrame(frame);
       size.disconnect();
-      messages.disconnect();
-      stageChanges.disconnect();
-      element.removeEventListener('scroll', schedule, true);
-      element.removeEventListener('animationend', schedule);
-      scroller?.style.removeProperty('mask-image');
-      holes.replaceChildren();
       layout.style.removeProperty('--direct-call-overlap');
-      chat.style.removeProperty('--call-filter');
     };
-  }, [maskId, panel]);
-  return <div ref={panel} className="direct-call-half">
-    {children}
-    <svg aria-hidden="true" width="0" height="0" className="direct-call-mask">
-      <defs>
-        <filter id={`${maskId}-blur`} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
-          <feGaussianBlur in="SourceGraphic" stdDeviation="28" result="blurred" />
-          <feColorMatrix ref={blurArea} in="blurred" type="saturate" values="1.8"
-            x="0" y="0" width="100%" height="0" result="frost" />
-          <feOffset ref={clearArea} in="SourceGraphic" x="0" y="0" width="100%" height="100%" result="clear" />
-          <feMerge><feMergeNode in="frost" /><feMergeNode in="clear" /></feMerge>
-        </filter>
-        <mask ref={mask} id={maskId} x="0" y="0" maskUnits="userSpaceOnUse">
-          <rect ref={maskBackground} fill="white" />
-          <g ref={maskHoles} />
-        </mask>
-      </defs>
-    </svg>
-  </div>;
+  }, [panel]);
+  return <div ref={panel} className="direct-call-half">{children}</div>;
 }
 
 function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {

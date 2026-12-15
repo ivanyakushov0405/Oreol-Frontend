@@ -35,14 +35,14 @@ export function Backdrop({ torus = 0.35, mobile = false }: { torus?: number; mob
 }
 
 function Layer({ th, torus, mobile }: { th: string; torus: number; mobile: boolean }) {
-  // On phones nothing inside the SVG animates: every frame recomputes the half-screen blur and Safari overheats.
-  // The motion comes from moving the whole layer on the GPU instead (styles.css).
+  // Keep the mobile SVG static so the browser can reuse the blurred ring.
   const live = !mobile;
   const svgRef = useRef<SVGSVGElement>(null);
   const [go, setGo] = useState(false);
   // The SVG animates on the main thread: on a first visit the bundle and the fonts keep it busy for a couple of
   // seconds and the ring stutters. It starts moving once the page has settled.
   useEffect(() => {
+    if (!live || go) return;
     let off = false;
     let idle = 0;
     const loaded = document.readyState === 'complete' ? Promise.resolve() : new Promise((r) => addEventListener('load', r, { once: true }));
@@ -57,20 +57,26 @@ function Layer({ th, torus, mobile }: { th: string; torus: number; mobile: boole
       if ('cancelIdleCallback' in window) cancelIdleCallback(idle);
       clearTimeout(idle);
     };
-  }, []);
+  }, [live, go]);
   useEffect(() => {
+    if (!live) return;
     const html = document.documentElement;
     const sync = () => {
       const svg = svgRef.current;
       if (!svg) return;
-      if (!go || html.dataset.backdrop === 'off') svg.pauseAnimations();
+      const switching = html.hasAttribute('data-vt') || html.hasAttribute('data-bg-switch');
+      if (!go || document.hidden || html.dataset.backdrop === 'off' || switching) svg.pauseAnimations();
       else svg.unpauseAnimations();
     };
     sync();
     const mo = new MutationObserver(sync);
-    mo.observe(html, { attributes: true, attributeFilter: ['data-backdrop'] });
-    return () => mo.disconnect();
-  }, [go]);
+    mo.observe(html, { attributeFilter: ['data-backdrop', 'data-vt', 'data-bg-switch'] });
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      mo.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, [go, live]);
   const L = LAYOUT[mobile ? 'mobile' : 'desktop'];
   const r = L.ring;
   const prefix = `bd-${th}`;

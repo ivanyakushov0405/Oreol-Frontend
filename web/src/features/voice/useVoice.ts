@@ -294,6 +294,7 @@ export function useVoice(user: string) {
     setError(null);
     setState('connecting');
     await pendingDisconnects.current.get(target)?.();
+    let retryWithFullIce = false;
     for (let retry = 0; retry <= 1; retry++) {
       if (joinAttempt.current !== attempt) return;
       const request = new AbortController();
@@ -455,11 +456,15 @@ export function useVoice(user: string) {
 
         micStartingRef.current = micWantedRef.current;
         try {
-          const connection = room.connect(data.url, data.token, { websocketTimeout: 6000, peerConnectionTimeout: 8000 });
+          // Request full ICE on retry only if signalling succeeded but media could not connect.
+          const options = retryWithFullIce ? { disableIceLite: true } : undefined;
+          room.once(RoomEvent.SignalConnected, () => { retryWithFullIce = true; });
+          const connection = room.connect(data.url, data.token, options);
           void connection.then(() => {
             if (request.signal.aborted && roomRef.current !== room) void room.disconnect().catch(() => undefined);
           }, () => undefined);
-          await voiceStep(connection, request.signal, 14_000);
+          // Let both LiveKit deadlines run (15 s for signalling, then 15 s for WebRTC).
+          await voiceStep(connection, request.signal, 32_000);
         } catch (err) {
           if (joinAttempt.current !== attempt) return;
           console.error('LiveKit connect failed', data.url, err);
