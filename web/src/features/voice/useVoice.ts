@@ -158,8 +158,9 @@ export function useVoice(user: string) {
   const connectingRequest = useRef<AbortController | null>(null);
   const pendingDisconnects = useRef(new Map<string, () => Promise<void>>());
   const explicitLeaves = useRef(new WeakMap<Room, Set<string>>());
-  // Page closed or reloaded while in a channel: the server removes us unless we reconnect within ~15 s.
+  // On phones the browser can hide the page while the media session is still active.
   useEffect(() => {
+    if (IS_MOBILE_DEVICE) return;
     const onHide = (e: PageTransitionEvent) => {
       if (e.persisted || !roomRef.current || !serverRef.current || serverRef.current.startsWith('call-')) return;
       const body = JSON.stringify({ server: serverRef.current, channel: channelRef.current });
@@ -233,15 +234,62 @@ export function useVoice(user: string) {
     setPeers((prev) => (samePeers(prev, next) ? prev : next));
   }, []);
 
-  /**
-   * Peer audio goes through WebAudio (webAudioMix) so volume can exceed 100%. LiveKit's audio elements stay muted;
-   * volume and "mute all" are applied as track gain.
-   */
+  const active = state !== 'idle';
+  useEffect(() => {
+    if (!active || !IS_MOBILE_DEVICE) return;
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (!session) return;
+    const previous = session.type;
+    try {
+      session.type = 'play-and-record';
+    } catch {
+      return;
+    }
+    return () => {
+      try {
+        if (session.type === 'play-and-record') session.type = previous;
+      } catch {
+        // The document can already be inactive during teardown.
+      }
+    };
+  }, [active]);
+
+  // Default mobile playback stays on the native WebRTC element. Custom gain needs Web Audio.
+  const mobileMix = useRef<AudioContext | null>(null);
   const audioTracks = useRef(new Map<RemoteAudioTrack, string>());
-  const gainFor = (who: string) => (deafRef.current ? 0 : getAudioPrefs().outputVolume * getPeerVolume(who));
+  const applyGain = useCallback((track: RemoteAudioTrack, who: string) => {
+    const gain = deafRef.current ? 0 : getAudioPrefs().outputVolume * getPeerVolume(who);
+    if (IS_MOBILE_DEVICE) {
+      if (gain === 1 || gain === 0) {
+        track.setVolume(gain);
+        track.setAudioContext(undefined);
+        track.attachedElements.forEach((element) => { element.muted = gain === 0; });
+        return;
+      }
+      mobileMix.current ??= new AudioContext();
+      track.setAudioContext(mobileMix.current);
+      if (mobileMix.current.state !== 'running') void mobileMix.current.resume().catch(() => undefined);
+    }
+    track.setVolume(gain);
+  }, []);
   const applyGains = useCallback(() => {
-    audioTracks.current.forEach((who, t) => t.setVolume(gainFor(who)));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    audioTracks.current.forEach((who, track) => applyGain(track, who));
+  }, [applyGain]);
+
+  useEffect(() => {
+    if (!active || !IS_MOBILE_DEVICE) return;
+    const resume = () => {
+      if (document.hidden) return;
+      applyGains();
+      void roomRef.current?.startAudio().catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      document.removeEventListener('visibilitychange', resume);
+      void mobileMix.current?.close();
+      mobileMix.current = null;
+    };
+  }, [active, applyGains]);
   const applyDeafen = useCallback((_on: boolean) => applyGains(), [applyGains]);
 
   const applyVolume = useCallback((_v: number) => applyGains(), [applyGains]);
@@ -416,7 +464,7 @@ export function useVoice(user: string) {
             (el as HTMLAudioElement).dataset.peer = who.identity;
             audioBox.current?.appendChild(el);
             audioTracks.current.set(track as RemoteAudioTrack, who.identity);
-            (track as RemoteAudioTrack).setVolume(gainFor(who.identity));
+            applyGain(track as RemoteAudioTrack, who.identity);
           }
         });
         room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
@@ -433,6 +481,7 @@ export function useVoice(user: string) {
         });
         room.on(RoomEvent.Reconnected, () => {
           if (roomRef.current !== room) return;
+          applyGains();
           setQuality('good');
           setReconnecting(false);
           refresh();
@@ -529,7 +578,7 @@ export function useVoice(user: string) {
         if (connectingRequest.current === request) connectingRequest.current = null;
       }
     }
-  }, [user, refresh, releaseRoom]);
+  }, [user, refresh, releaseRoom, applyGain, applyGains]);
 
   // While in voice, mark the tab alive: after a reload this mark brings us back to voice,
   // but not if the tab was closed and reopened more than a minute later.
@@ -574,7 +623,10 @@ export function useVoice(user: string) {
     setStartedAt(null);
     if (!connected) return void releaseRoom(room, key)();
     // Peers can no longer hear us or be heard, though the connection lives until the sound ends.
-    audioTracks.current.forEach((_who, t) => t.setVolume(0));
+    audioTracks.current.forEach((_who, t) => {
+      t.setVolume(0);
+      t.attachedElements.forEach((el) => { el.muted = true; });
+    });
     room.localParticipant.getTrackPublication(Track.Source.Microphone)?.mute().catch(() => undefined);
     releaseRoom(room, key, 650);
   }, [releaseRoom]);
@@ -776,9 +828,16 @@ export function useVoice(user: string) {
     let busy = false;
     const ensure = async () => {
       const track = roomRef.current?.localParticipant.getTrackPublication(Track.Source.Microphone)?.track as LocalAudioTrack | undefined;
-      if (!track || track.getProcessor() || busy) return;
+      if (!track || busy) return;
+      const prefs = getAudioPrefs();
+      const needsProcessor = !IS_MOBILE_DEVICE || !prefs.autoSensitivity || prefs.inputVolume !== 1;
+      if (needsProcessor === Boolean(track.getProcessor())) return;
       busy = true;
       try {
+        if (!needsProcessor) {
+          await track.stopProcessor();
+          return;
+        }
         ac ??= new AudioContext();
         await track.setAudioContext(ac);
         await track.setProcessor(createMicProcessor());
@@ -789,8 +848,13 @@ export function useVoice(user: string) {
       }
     };
     void ensure();
+    const resume = () => {
+      if (!document.hidden && ac && ac.state !== 'running') void ac.resume().catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', resume);
     const id = window.setInterval(() => void ensure(), 500);
     return () => {
+      document.removeEventListener('visibilitychange', resume);
       window.clearInterval(id);
       void ac?.close();
     };

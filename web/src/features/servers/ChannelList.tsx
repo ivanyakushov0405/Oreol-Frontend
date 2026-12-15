@@ -8,7 +8,7 @@ import { usePeerAnim } from '../voice/peerAnim';
 import { t } from '../../shared/i18n';
 import { useMuted } from '../notifications/mute';
 import { CreateChannelDialog } from './CreateChannel';
-import { RoomListMenu, type RoomMenuTarget } from '../chat/RoomListMenu';
+import { RoomListMenu, useRoomMenu } from '../chat/RoomListMenu';
 
 function MutedMark({ room }: { room: string }) {
   if (!useMuted(room)) return null;
@@ -34,14 +34,14 @@ const channelPointer = {
   },
 };
 
-function VoiceChannelRow({ app, c, active, badge, onOpen, onUser, onContextMenu }: { app: AppState; c: Channel; active: boolean; badge: Badge; onOpen: (c: Channel) => void; onUser?: OnUser; onContextMenu: React.MouseEventHandler }) {
+function VoiceChannelRow({ app, c, active, badge, onOpen, onUser, menuProps }: { app: AppState; c: Channel; active: boolean; badge: Badge; onOpen: (c: Channel) => void; onUser?: OnUser; menuProps: React.ButtonHTMLAttributes<HTMLButtonElement> }) {
   const users = app.usersIn(c.room);
   const mine = app.voice.state !== 'idle' && app.voice.channel === c.room;
   // Animate only when someone else joins or leaves; on our own join/leave the list switches source and must not jump.
   const rows = usePeerAnim(users, (p) => p.identity, `${c.room}:${app.voiceSourceOf(c.room)}`, 1500);
   return (
     <div>
-      <button {...channelPointer} onContextMenu={onContextMenu} className={'channel' + (active ? ' on' : '') + (mine ? ' mine' : '')}
+      <button {...channelPointer} {...menuProps} className={'channel' + (active ? ' on' : '') + (mine ? ' mine' : '')}
         data-voice-unjoined={!(mine && app.voice.state === 'connected') || undefined} onClick={() => onOpen(c)}>
         <Icon name="voice" size={18} />
         <span className="name">{c.name}</span>
@@ -129,12 +129,7 @@ export function ChannelList({
 }) {
   const [creating, setCreating] = useState<{ kind: Channel['kind']; category: number | null } | null>(null);
   const canManageChannels = app.server.ownerId === app.me.id;
-  const [menu, setMenu] = useState<RoomMenuTarget>();
-  const context = (channel: Channel) => (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setMenu({ room: channel.room, joinVoice: channel.kind === 'voice' ? () => onOpen(channel) : undefined, x: e.clientX, y: e.clientY });
-  };
+  const { menu, setMenu, bindings } = useRoomMenu();
   const badge = (c: Channel) => {
     const chat = c.room === app.general.room ? app.general : c.room === app.lobby.room ? app.lobby : null;
     const { n, at } = roomUnread(app, chat, c.room);
@@ -152,9 +147,9 @@ export function ChannelList({
   };
   const row = (c: Channel) =>
     c.kind === 'voice' ? (
-      <VoiceChannelRow key={c.id} app={app} c={c} active={active === c.id} badge={badge} onOpen={onOpen} onUser={onUser} onContextMenu={context(c)} />
+      <VoiceChannelRow key={c.id} app={app} c={c} active={active === c.id} badge={badge} onOpen={onOpen} onUser={onUser} menuProps={bindings({ room: c.room, joinVoice: () => onOpen(c) })} />
     ) : (
-      <button key={c.id} {...channelPointer} className={'channel' + (active === c.id ? ' on' : '')} onClick={() => onOpen(c)} onContextMenu={context(c)}>
+      <button key={c.id} {...channelPointer} className={'channel' + (active === c.id ? ' on' : '')} onClick={() => onOpen(c)} {...bindings({ room: c.room })}>
         <Icon name="chats" size={18} />
         <span className="name">{c.name}</span>
         <MutedMark room={c.room} />

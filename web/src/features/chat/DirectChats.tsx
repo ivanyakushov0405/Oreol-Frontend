@@ -20,7 +20,7 @@ import { ChatBody, ChatModal } from './ChatBody';
 import { DIRECT_CHAT_CHANGED, NEW_MESSAGE, TYPING_TTL, forgetDirectHistory, useChat, type NewMessage } from './useChat';
 import { presenceLine } from '../account/status';
 import { DisplayName, ProfileNames } from '../members/Nick';
-import { RoomListMenu, type RoomMenuTarget } from './RoomListMenu';
+import { RoomListMenu, useRoomMenu } from './RoomListMenu';
 import { UnreadBadge } from './unread';
 import { useMutedRooms } from '../notifications/mute';
 
@@ -263,7 +263,7 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
   const { chats, callRooms, typingByRoom, select, selected, friendsOpen, addFriend, open, error, refresh, loading } = useDirectChats();
   const [choosing, setChoosing] = useState<'friend' | 'chat' | 'new'>();
   const [query, setQuery] = useState('');
-  const [menu, setMenu] = useState<RoomMenuTarget>();
+  const { menu, setMenu, bindings } = useRoomMenu();
   const muted = useMutedRooms();
   const filter = query.trim().toLocaleLowerCase().replace(/^@/, '');
   const matches = (user: PublicUser) => [user.username, user.displayName].some((name) => name.toLocaleLowerCase().includes(filter));
@@ -303,7 +303,7 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
           const receipt = read ? t('Прочитано') : t('Отправлено');
           return <button key={room} type="button" className={'direct-peer' + (callStatus && !typing ? ' with-call-status' : '')}
             aria-pressed={room === selected?.room} onClick={() => (onSelectRoom ?? select)(room)}
-            onContextMenu={(e) => { e.preventDefault(); setMenu({ room, pinned, x: e.clientX, y: e.clientY }); }}>
+            {...bindings({ room, pinned })}>
             <Avatar name={user.username} size={48} status={app.statusOf(user.username)} />
             <span className="direct-peer-info">
               <span className="direct-peer-name"><b>{user.displayName}</b>{muted.has(room) && <Icon name="bell-off" size={18} />}</span>

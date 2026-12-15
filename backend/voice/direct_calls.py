@@ -95,8 +95,15 @@ async def leave(call, uid, ws):
 
 
 async def end_after_disconnect(call, uid, ws):
+    from backend.voice.routes import voice_identity_present
+
     await asyncio.sleep(15)
-    await leave(call, uid, ws)
+    if call.sockets.get(uid) is not ws:
+        return
+    # Mobile browsers can suspend the chat socket while WebRTC is still active.
+    # The existing media watcher handles a later disconnect.
+    if await voice_identity_present(call.id, call.names[uid]) is not True:
+        await leave(call, uid, ws)
 
 
 async def watch_media(call, uid, check):

@@ -966,7 +966,11 @@ html[data-theme='light'][data-glass='off'] .sidebar .channel.on { background: #d
   position: fixed; z-index: 999; pointer-events: none;
   font-size: 18px; transition: none; animation: msg-focus-in .18s ease both;
 }
-.rail .server-icon { -webkit-touch-callout: none; }
+.rail .server-icon, .direct-peer, .srv-channels .channel {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 .rail .server-icon[data-rail-dragging] {
   filter: none; z-index: 3;
   translate: 0 -7px;
@@ -6685,6 +6689,12 @@ html[data-theme='light'] :is(.app.glass-chat .main, .main).with-direct-call :is(
 }
 .direct-call-half + .chat::before {
   inset-block-start: calc(-1 * var(--direct-call-scroll-overlap));
+}
+/* A translucent backdrop can blend the filtered pixels over the original text. */
+.direct-call-half + .chat::after {
+  content: ''; position: absolute; z-index: -1; pointer-events: none;
+  inset: calc(-1 * var(--direct-call-scroll-overlap)) 0 100%;
+  background: var(--bg-chat);
 }
 .direct-call-half + .chat .chat-scroll {
   margin-top: calc(-1 * var(--direct-call-scroll-offset));

@@ -8,8 +8,54 @@ import { DIRECT_CHAT_CHANGED, UNREAD_CHANGED } from './useChat';
 import { Dialog } from '../../shared/ui/Dialog';
 import { HoldButton } from '../../shared/ui/HoldButton';
 import { Toggle } from '../settings/Toggle';
+import { haptic } from '../../shared/haptic';
+import { LONG_PRESS_MS } from './mentions';
 
 export type RoomMenuTarget = { room: string; x: number; y: number; joinVoice?: () => void; pinned?: boolean };
+
+export function useRoomMenu() {
+  const [menu, setMenu] = useState<RoomMenuTarget>();
+  const press = useRef<{ x: number; y: number; timer: number }>();
+  const held = useRef(false);
+  const cancel = () => {
+    window.clearTimeout(press.current?.timer);
+    press.current = undefined;
+  };
+  useEffect(() => cancel, []);
+  const bindings = (target: Omit<RoomMenuTarget, 'x' | 'y'>) => ({
+    onPointerDownCapture(e: React.PointerEvent<HTMLButtonElement>) {
+      cancel();
+      held.current = false;
+      if (e.pointerType === 'mouse' || !e.isPrimary) return;
+      const { clientX: x, clientY: y, currentTarget: row } = e;
+      press.current = { x, y, timer: window.setTimeout(() => {
+        press.current = undefined;
+        if (!row.isConnected) return;
+        held.current = true;
+        haptic();
+        setMenu({ ...target, x, y });
+      }, LONG_PRESS_MS) };
+    },
+    onPointerMoveCapture(e: React.PointerEvent<HTMLButtonElement>) {
+      const p = press.current;
+      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) cancel();
+    },
+    onPointerUp: cancel,
+    onPointerCancel: cancel,
+    onClickCapture(e: React.MouseEvent) {
+      if (held.current && e.detail) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      held.current = false;
+    },
+    onContextMenu(e: React.MouseEvent) {
+      e.preventDefault();
+      if (!press.current && !held.current) setMenu({ ...target, x: e.clientX, y: e.clientY });
+    },
+  });
+  return { menu, setMenu, bindings };
+}
 
 export function RoomListMenu({ target, close, removed, leaveVoice, onError }: {
   target: RoomMenuTarget; close: () => void; removed?: () => void; leaveVoice?: () => void; onError: (message: string) => void;
