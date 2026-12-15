@@ -28,9 +28,9 @@ jobs:
                 
                 cd deploy
 
-                sudo cp new.halomvp.ru.conf /etc/nginx/sites-available/new.halomvp.ru
+                sudo cp halomvp.ru.conf /etc/nginx/sites-available/halomvp.ru
                 sudo cp oreol-new-proxy.conf /etc/nginx/snippets/oreol-new-proxy.conf
-                sudo ln -sf /etc/nginx/sites-available/new.halomvp.ru /etc/nginx/sites-enabled/
+                sudo ln -sf /etc/nginx/sites-available/halomvp.ru /etc/nginx/sites-enabled/
                 sudo nginx -t && sudo systemctl reload nginx
 
                 cat << 'EOF' > .env
