@@ -10,7 +10,7 @@ import { firstPhotoUrl, previewText, REACTIONS, serverBackground, type Channel, 
 import { DisplayName } from '../members/Nick';
 import { openProfile } from '../profile/profile';
 import { useOpenChat } from '../notifications/notifications';
-import { Composer } from './Composer';
+import { Composer, syncComposerHeight } from './Composer';
 import { CHAT_SEARCH, ChatSearchResults, setChatSearchActive } from './ChatInfo';
 import { MessageList } from './MessageList';
 import { copyPhoto, prefetchPhoto, savePhoto, touchDevice } from './Photos';
@@ -18,6 +18,7 @@ import { dateFormat, plural, t } from '../../shared/i18n';
 import { firstInvitePath } from './mentions';
 import { loadInvitePreview } from '../servers/inviteLink';
 import type { ServerInvitePreview } from '../servers/ServerCard';
+import { useDirectChats } from './DirectChats';
 
 type Chat = AppState['general'];
 
@@ -141,14 +142,15 @@ function MessageMenu({
   y: number;
   row?: HTMLElement;
   lift?: boolean;
-  readsOf?: { room: string; id: Id };
+  readsOf?: { room: string; id: Id; unread: boolean };
   del?: DeleteAsk;
   items: MenuItem[];
   react?: { mine: string[]; pick: (emoji: string) => void };
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const reads = useReads(readsOf);
+  const fetchedReads = useReads(readsOf?.unread ? undefined : readsOf);
+  const reads = readsOf?.unread ? [] : fetchedReads;
   const [page, setPage] = useState<'main' | 'reads' | 'delete'>('main');
   const [width, setWidth] = useState<number | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -526,7 +528,7 @@ function ChatModeBar({ children }: { children: ReactNode }) {
     const el = ref.current;
     const box = el?.parentElement;
     if (!el || !box) return;
-    const set = () => box.style.setProperty('--composer-h', `${el.offsetHeight}px`);
+    const set = () => syncComposerHeight(el);
     set();
     const ro = new ResizeObserver(set);
     ro.observe(el);
@@ -743,6 +745,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
     setSelected(null);
   };
 
+  const { chats: directChats, open: openDirect } = useDirectChats();
   const targets = app.servers.flatMap((s) =>
     s.channels.map((c) => ({
       room: c.room,
@@ -752,14 +755,18 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
       icon: (c.kind === 'voice' ? 'voice' : 'chats') as IconName,
     })),
   );
-  const doForward = (to: (typeof targets)[number]) => {
+  const doForward = (to: (typeof targets)[number] | { room: string; peer: (typeof directChats)[number]['user'] }) => {
     if (!fwd) return;
     const ids = [...fwd].sort((a, b) => Number(a) - Number(b));
-    const label = `${to.server.name} · ${to.label}`;
+    const label = 'peer' in to ? to.peer.displayName : `${to.server.name} · ${to.label}`;
     chat.forward(ids, to.room, (_to, count) => {
       app.notify(count ? t('Переслано: {0} → {1}', { 0: msgs(count), 1: label }) : t('Не удалось переслать'), count ? 'success' : 'error');
       // Forwarded to another chat: navigate through the URL, which both desktop and mobile layouts parse.
       if (!count || to.room === channel.room) return;
+      if ('peer' in to) {
+        void openDirect(to.peer.username).catch((err: Error) => app.notify(err.message, 'error'));
+        return;
+      }
       const url = paths.channel(to.server.id, to.channel.id, to.channel.kind === 'voice');
       if (location.pathname === url) return;
       history.pushState({ prev: location.pathname }, '', url);
@@ -948,6 +955,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
         me={me}
         more={!pinnedView && chat.hasMore}
         loadingOlder={chat.loadingOlder}
+        olderError={!pinnedView && chat.olderError}
         onOlder={pinnedView ? undefined : () => void chat.loadOlder()}
         empty={
           pinnedView ? (
@@ -1085,7 +1093,10 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
               setSelected(null);
             },
           }}
-          readsOf={menu.m.sys ? undefined : { room: channel.room, id: menu.m.id }}
+          readsOf={menu.m.sys ? undefined : {
+            room: channel.room, id: menu.m.id,
+            unread: menu.m.user === me && Number(menu.m.id) > readUpTo,
+          }}
           items={menuItems(menu.m, menu.photo)}
           react={
             menu.m.sys
@@ -1125,6 +1136,16 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
       {fwd && (
         <ChatModal title={t('Переслать {0}', { 0: msgs(fwd.length) })} onClose={() => setFwd(null)}>
           <div className="fwd-list">
+            {directChats.map(({ room, user }) => (
+              <button key={room} className="fwd-item" onClick={() => doForward({ room, peer: user })}>
+                <Avatar name={user.username} size={38} />
+                <span className="fwd-text">
+                  <b>{user.displayName}</b>
+                  <span>{t('Личные сообщения')}</span>
+                </span>
+                {room === channel.room && <span className="fwd-here">{t('этот чат')}</span>}
+              </button>
+            ))}
             {targets.map((x) => (
               <button key={x.room} className="fwd-item" onClick={() => doForward(x)}>
                 <span className="fwd-srv" style={{ background: serverBackground(x.server) }}>

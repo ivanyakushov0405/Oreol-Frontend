@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { VideoPresets, ConnectionQuality, DisconnectReason, Participant, RemoteTrack, Room, RoomEvent, Track, type LocalAudioTrack, type LocalTrackPublication, type LocalVideoTrack, type RemoteAudioTrack, type RemoteTrackPublication } from 'livekit-client';
 
 import { getAudioPrefs, subscribeAudioPrefs } from '../../shared/audio/audioPrefs';
@@ -32,6 +32,18 @@ export const IS_MOBILE_DEVICE: boolean = (() => {
   // iPadOS reports itself as a Mac; tell it apart by the touch screen.
   return /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
 })();
+
+const callAudioSession = () => (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+
+function prepareCallAudio() {
+  if (!IS_MOBILE_DEVICE) return;
+  try {
+    const session = callAudioSession();
+    if (session && session.type !== 'play-and-record') session.type = 'play-and-record';
+  } catch {
+    // Audio Session is not available in every mobile browser.
+  }
+}
 
 export type Quality = 'good' | 'medium' | 'bad';
 
@@ -235,16 +247,12 @@ export function useVoice(user: string) {
   }, []);
 
   const active = state !== 'idle';
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active || !IS_MOBILE_DEVICE) return;
-    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    const session = callAudioSession();
     if (!session) return;
     const previous = session.type;
-    try {
-      session.type = 'play-and-record';
-    } catch {
-      return;
-    }
+    prepareCallAudio();
     return () => {
       try {
         if (session.type === 'play-and-record') session.type = previous;
@@ -276,20 +284,59 @@ export function useVoice(user: string) {
     audioTracks.current.forEach((who, track) => applyGain(track, who));
   }, [applyGain]);
 
+  const startPlayback = useCallback((room: Room) => {
+    if (roomRef.current !== room) return;
+    if (!IS_MOBILE_DEVICE) {
+      void room.startAudio().catch(() => undefined);
+      return;
+    }
+    prepareCallAudio();
+    // LiveKit's startAudio unmutes every element when webAudioMix is disabled.
+    // Play the elements directly so deafening and custom Web Audio gains stay in effect.
+    room.remoteParticipants.forEach((participant) => participant.audioTrackPublications.forEach(({ track }) => {
+      if (!track) return;
+      applyGain(track as RemoteAudioTrack, participant.identity);
+      track.attachedElements.forEach((element) => { void element.play().catch(() => undefined); });
+    }));
+  }, [applyGain]);
+
   useEffect(() => {
     if (!active || !IS_MOBILE_DEVICE) return;
     const resume = () => {
       if (document.hidden) return;
-      applyGains();
-      void roomRef.current?.startAudio().catch(() => undefined);
+      const room = roomRef.current;
+      if (!room) return;
+      startPlayback(room);
+      void room.startVideo();
+      // Safari may have paused the sender even though the capture track has recovered.
+      room.localParticipant.trackPublications.forEach(({ track }) => {
+        const media = track?.mediaStreamTrack;
+        if (track?.isUpstreamPaused && !track.isMuted && media?.readyState === 'live' && media.enabled && !media.muted) {
+          void track.resumeUpstream().catch(() => undefined);
+        }
+      });
+      refresh();
+    };
+    const unlock = () => {
+      const room = roomRef.current;
+      if (room && (!room.canPlaybackAudio || (mobileMix.current && mobileMix.current.state !== 'running') ||
+        Array.from(audioTracks.current.keys()).some((track) => track.attachedElements.some((element) => element.paused)))) {
+        startPlayback(room);
+      }
     };
     document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pageshow', resume);
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
     return () => {
       document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pageshow', resume);
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
       void mobileMix.current?.close();
       mobileMix.current = null;
     };
-  }, [active, applyGains]);
+  }, [active, startPlayback, refresh]);
   const applyDeafen = useCallback((_on: boolean) => applyGains(), [applyGains]);
 
   const applyVolume = useCallback((_v: number) => applyGains(), [applyGains]);
@@ -368,7 +415,7 @@ export function useVoice(user: string) {
         const room = new Room({
           // Remote camera quality follows the tile's real pixels: on iPhone one CSS pixel is 3 device pixels,
           // and sizing by CSS pixels delivered a layer three times smaller and a blurry picture.
-          adaptiveStream: { pixelDensity: 'screen' },
+          adaptiveStream: { pixelDensity: 'screen', pauseVideoInBackground: !IS_MOBILE_DEVICE },
           dynacast: true,
           audioCaptureDefaults: micOptions(),
           // Own camera at 720p 30 fps (without an explicit size phones often captured 640x480).
@@ -384,7 +431,7 @@ export function useVoice(user: string) {
             // headset would switch profiles (and sound) on every mute.
             stopMicTrackOnMute: IS_MOBILE_DEVICE,
           },
-          webAudioMix: true,
+          webAudioMix: !IS_MOBILE_DEVICE,
           // A reload must not drop us from the channel, so no "leave" is sent when the page unloads.
           // After reload we join with the same identity: LiveKit replaces the old connection and others see no leave/join.
           // If the tab is closed for good, the server removes the participant on timeout.
@@ -482,6 +529,7 @@ export function useVoice(user: string) {
         room.on(RoomEvent.Reconnected, () => {
           if (roomRef.current !== room) return;
           applyGains();
+          if (IS_MOBILE_DEVICE) startPlayback(room);
           setQuality('good');
           setReconnecting(false);
           refresh();
@@ -528,6 +576,7 @@ export function useVoice(user: string) {
         // The room is connected even while permissions or playback are waiting for user input.
         void (async () => {
           try {
+            prepareCallAudio();
             if (micWantedRef.current) await room.localParticipant.setMicrophoneEnabled(true, micOptions());
             if (roomRef.current !== room) return;
             if (!micWantedRef.current && room.localParticipant.isMicrophoneEnabled) await room.localParticipant.setMicrophoneEnabled(false);
@@ -540,9 +589,9 @@ export function useVoice(user: string) {
             }
           }
         })();
-        void room.startAudio().catch(() => undefined);
+        startPlayback(room);
         // After reload the browser may block audio until a gesture; resume on the first click or tap.
-        if (!room.canPlaybackAudio) {
+        if (!IS_MOBILE_DEVICE && !room.canPlaybackAudio) {
           const input = new AbortController();
           const unlock = () => {
             input.abort();
@@ -578,7 +627,7 @@ export function useVoice(user: string) {
         if (connectingRequest.current === request) connectingRequest.current = null;
       }
     }
-  }, [user, refresh, releaseRoom, applyGain, applyGains]);
+  }, [user, refresh, releaseRoom, applyGain, applyGains, startPlayback]);
 
   // While in voice, mark the tab alive: after a reload this mark brings us back to voice,
   // but not if the tab was closed and reopened more than a minute later.
@@ -643,6 +692,7 @@ export function useVoice(user: string) {
     }
     try {
       const next = !room.localParticipant.isMicrophoneEnabled;
+      if (next) prepareCallAudio();
       await room.localParticipant.setMicrophoneEnabled(next, micOptions());
       setMicPref(next);
       playSound(next ? 'mic-on' : 'mic-off');

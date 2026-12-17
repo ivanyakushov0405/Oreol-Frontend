@@ -1,4 +1,4 @@
-# LiveKit for new.halomvp.ru. Keys come from LIVEKIT_KEYS (compose), the IP from --node-ip.
+# LiveKit for oreol.space. Keys come from LIVEKIT_KEYS (compose), the IP from --node-ip.
 port: 7890              # signalling WebSocket/API, localhost only -> nginx /rtc
 bind_addresses:
   - 127.0.0.1

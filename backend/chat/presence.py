@@ -6,19 +6,11 @@ from backend.core.database import db
 
 class ChatHub:
 
-    # A user whose last socket closed stays online this long: switching channels reopens the socket at once.
-    OFFLINE_GRACE = 8.0
-    # A phone that put the app in the background: offline almost at once, a quick app switch does not flicker.
-    HIDDEN_GRACE = 2.0
-
     def __init__(self):
         self.rooms: dict[str, list[tuple[WebSocket, str]]] = {}
         self.direct_watchers: dict[int, set[WebSocket]] = {}
-        # Sockets of phones whose page is in the background: still connected, but the user is not there.
-        self.hidden: set[WebSocket] = set()
-        # Users who have no socket in front right now, with a token of that absence. Any return clears it, so a timer
-        # from an earlier absence cannot catch the gap of a later channel switch (a socket closed, the next not joined yet).
-        self.gone: dict[str, object] = {}
+        self.visible: dict[WebSocket, str] = {}
+        self.presence_lock = asyncio.Lock()
 
     def users(self, room: str) -> list[str]:
         seen: list[str] = []
@@ -28,60 +20,42 @@ class ChatHub:
         return seen
 
     def present_users(self) -> list[str]:
-        """Users with at least one socket whose page is in front."""
-        seen: list[str] = []
-        for socks in self.rooms.values():
-            for ws, name in socks:
-                if ws not in self.hidden and name not in seen:
-                    seen.append(name)
-        return seen
+        """Users with at least one visible persistent session."""
+        return list(dict.fromkeys(self.visible.values()))
+
+    async def join_presence(self, ws: WebSocket, user: str, hidden: bool):
+        if not hidden:
+            self.visible[ws] = user
+        await self.broadcast_presence()
 
     async def set_hidden(self, ws: WebSocket, user: str, on: bool):
         was = user in self.present_users()
         if on:
-            self.hidden.add(ws)
+            self.visible.pop(ws, None)
         else:
-            self.hidden.discard(ws)
+            self.visible[ws] = user
         now = user in self.present_users()
         if was and not now:
-            self.mark_gone(user, self.HIDDEN_GRACE)
-        elif now and not was:
-            self.gone.pop(user, None)
+            conn = db()
+            conn.execute("UPDATE users SET last_seen = CURRENT_TIMESTAMP WHERE username = ? AND status != 'offline'", (user,))
+            conn.commit()
+            conn.close()
+        if was != now:
             await self.broadcast_presence()
 
     async def join(self, ws: WebSocket, room: str, user: str):
         self.rooms.setdefault(room, []).append((ws, user))
-        self.gone.pop(user, None)
-        await self.broadcast_presence()
+        try:
+            await ws.send_json({"type": "presence", "statuses": self.statuses()})
+        except Exception:
+            pass
 
     async def leave(self, ws: WebSocket, room: str):
-        user = next((n for w, n in self.rooms.get(room, []) if w is ws), None)
-        self.rooms[room] = [(w, n) for w, n in self.rooms.get(room, []) if w is not ws]
-        if not self.rooms[room]:
-            del self.rooms[room]
-        self.hidden.discard(ws)
-        if user and user not in self.present_users():
-            self.mark_gone(user, self.OFFLINE_GRACE)
-
-    def mark_gone(self, user: str, delay: float):
-        # Already away: the timer of that absence keeps running.
-        if user in self.gone:
-            return
-        token = object()
-        self.gone[user] = token
-        asyncio.create_task(self.went_offline(user, delay, token))
-
-    async def went_offline(self, user: str, delay: float, token: object):
-        await asyncio.sleep(delay)
-        # Offline only if away the whole time since: came back meanwhile (even briefly) cancels this timer.
-        if self.gone.get(user) is not token or user in self.present_users():
-            return
-        del self.gone[user]
-        conn = db()
-        conn.execute("UPDATE users SET last_seen = CURRENT_TIMESTAMP WHERE username = ? AND status != 'offline'", (user,))
-        conn.commit()
-        conn.close()
-        await self.broadcast_presence()
+        socks = [(w, n) for w, n in self.rooms.get(room, []) if w is not ws]
+        if socks:
+            self.rooms[room] = socks
+        else:
+            self.rooms.pop(room, None)
 
     async def send(self, room: str, payload: dict, skip: WebSocket | None = None):
         for ws, _ in list(self.rooms.get(room, [])):
@@ -175,7 +149,15 @@ class ChatHub:
                         pass
 
     async def broadcast_presence(self):
-        await self.broadcast_all({"type": "presence", "statuses": self.statuses()})
+        async with self.presence_lock:
+            payload = {"type": "presence", "statuses": self.statuses()}
+            for watchers in list(self.direct_watchers.values()):
+                for ws in tuple(watchers):
+                    try:
+                        await ws.send_json(payload)
+                    except Exception:
+                        pass
+            await self.broadcast_all(payload)
 
 
 hub = ChatHub()

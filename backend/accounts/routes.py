@@ -322,7 +322,7 @@ async def add_friend(request: Request):
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            friend = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+            friend = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
             if not friend:
                 return JSONResponse({"error": "Пользователь не найден"}, status_code=404)
             if friend["id"] == user["id"]:
@@ -331,7 +331,7 @@ async def add_friend(request: Request):
                 "INSERT OR IGNORE INTO user_friends (user_id, friend_id) VALUES (?, ?)",
                 (user["id"], friend["id"]),
             ).rowcount
-        return {"added": bool(added)}
+        return {"added": bool(added), "friend": public_user(friend)}
     finally:
         conn.close()
 

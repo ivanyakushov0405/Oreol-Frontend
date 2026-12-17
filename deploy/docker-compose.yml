@@ -1,13 +1,9 @@
-# New Oreol version next to the old one: new.halomvp.ru
-# Everything listens on 127.0.0.1 (except LiveKit media ports); the system nginx faces the internet.
-# Ports intentionally differ from the defaults (8000 / 7880-7882) so the old stack is untouched.
-# Unique project and container names: the old stack (oreol-glass-mvp-*) is untouched
 name: oreol-new
 
 services:
   app:
-    container_name: oreol-new-app
-    image: oreol-new-app:latest
+    container_name: oreol-app
+    image: oreol-app:latest
     build:
       context: ..
       dockerfile: Dockerfile
@@ -18,14 +14,14 @@ services:
       APP_PORT: "8100"
       DB_NAME: /data/chat.db
       # The browser reaches LiveKit through nginx on the same domain (location /rtc)
-      LK_SERVER_URL: wss://new.halomvp.ru
+      LK_SERVER_URL: wss://oreol.space
       # The backend talks to LiveKit directly
       LK_API_URL: http://127.0.0.1:7890
     volumes:
       - ./data:/data
 
   livekit:
-    container_name: oreol-new-livekit
+    container_name: oreol-livekit
     image: livekit/livekit-server:v1.13.11
     network_mode: host
     restart: unless-stopped

@@ -7,6 +7,15 @@ import { DisplayName } from '../members/Nick';
 import { MENTION_EVENT } from './mentions';
 import { t } from '../../shared/i18n';
 
+export function syncComposerHeight(el: HTMLElement) {
+  const box = el.parentElement;
+  if (!box) return;
+  const height = `${el.offsetHeight}px`;
+  if (box.style.getPropertyValue('--composer-h') === height) return;
+  box.style.setProperty('--composer-h', height);
+  box.dispatchEvent(new Event('oreol:composer-height'));
+}
+
 export function Composer({
   placeholder,
   onSend,
@@ -36,7 +45,7 @@ export function Composer({
 }) {
   const [returning] = useState(animateReturn);
   const [text, setText] = useState('');
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
   const [pick, setPick] = useState(0);
   const [mentionOff, setMentionOff] = useState<string | null>(null);
@@ -182,13 +191,16 @@ export function Composer({
     window.addEventListener(MENTION_EVENT, onMention);
     return () => window.removeEventListener(MENTION_EVENT, onMention);
   }, [people]);
-  // The message list runs under the composer, so it needs the composer height.
+  // Keep the list and floating controls in sync with the composer height.
   const formRef = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (formRef.current) syncComposerHeight(formRef.current);
+  });
   useLayoutEffect(() => {
     const el = formRef.current;
     const box = el?.parentElement;
     if (!el || !box) return;
-    const set = () => box.style.setProperty('--composer-h', `${el.offsetHeight}px`);
+    const set = () => syncComposerHeight(el);
     set();
     const ro = new ResizeObserver(set);
     ro.observe(el);
@@ -403,51 +415,60 @@ export function Composer({
             ))}
           </div>
         )}
-        <input
-          ref={inputRef}
-          value={text}
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-          onKeyDown={(e) => {
-            if (hits.length) {
-              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                setPick((sel + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length);
-                return;
+        <div className="composer-text">
+          <div className="composer-text-measure" aria-hidden="true">{text}{(!text || text.endsWith('\n')) && '\u200b'}</div>
+          <textarea
+            rows={1}
+            ref={inputRef}
+            value={text}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (hits.length) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setPick((sel + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length);
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  insertMention(hits[sel]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionOff(before);
+                  return;
+                }
               }
-              if (e.key === 'Enter' || e.key === 'Tab') {
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                insertMention(hits[sel]);
-                return;
+                submit();
               }
-              if (e.key === 'Escape') {
+              if (e.key === 'Escape' && onCancel) {
                 e.preventDefault();
-                setMentionOff(before);
-                return;
+                onCancel();
+                setText('');
               }
-            }
-            if (e.key === 'Escape' && onCancel) {
-              e.preventDefault();
-              onCancel();
-              setText('');
-            }
-          }}
-          onPaste={(e) => {
-            const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'));
-            if (files.length && allowPhotos) {
-              e.preventDefault();
-              addFiles(files);
-            }
-          }}
-          placeholder={shownPhotos.length ? t('Подпись') : placeholder}
-          disabled={disabled}
-          maxLength={2000}
-          onChange={(e) => {
-            setText(e.target.value);
-            setCaret(e.target.selectionStart ?? e.target.value.length);
-            setPick(0);
-            onTyping?.();
-          }}
-        />
+            }}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'));
+              if (files.length && allowPhotos) {
+                e.preventDefault();
+                addFiles(files);
+              }
+            }}
+            placeholder={shownPhotos.length ? t('Подпись') : placeholder}
+            disabled={disabled}
+            maxLength={2000}
+            onChange={(e) => {
+              setText(e.target.value);
+              setCaret(e.target.selectionStart ?? e.target.value.length);
+              setPick(0);
+              onTyping?.();
+            }}
+          />
+        </div>
         <button
           type="button"
           className="icon-btn composer-emoji"

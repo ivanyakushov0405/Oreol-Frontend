@@ -106,7 +106,7 @@ export function PhotoGrid({ photos, onOpen }: { photos: Attachment[]; onOpen?: (
           </span>
         </>
       ) : (
-        <LoadingMedia kind="image" key={a.url} src={a.url} placeholderColor={a.color} alt="" loading="lazy" decoding="async" draggable={false} />
+        <LoadingMedia kind="image" key={a.url} src={a.url} rememberForGallery placeholderColor={a.color} alt="" loading="lazy" decoding="async" draggable={false} />
       )}
     </button>
   );

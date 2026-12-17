@@ -13,7 +13,7 @@ import { DisplayName } from '../members/Nick';
 import { setMuted, useMuted } from '../notifications/mute';
 import { MessageList } from './MessageList';
 import { PhotoViewer } from './Photos';
-import { LoadingMedia } from './LoadingMedia';
+import { galleryImageSource, LoadingMedia } from './LoadingMedia';
 import { SlidingSelection } from '../../shared/ui/SlidingSelection';
 import { invitePreviewPath, openInviteLink } from '../servers/inviteLink';
 import { linksInText } from './mentions';
@@ -420,14 +420,18 @@ export function ChatInfo({
     () => hasHistory ? mediaFromMessages(chat.messages, tab) as MediaItem[] : [],
     [hasHistory, chat.messages, tab],
   );
-  const mediaPath = `/api/chat/${enc}/media?kind=${tab}&limit=60`;
-  const mediaKey = useMemo(() => JSON.stringify([
-    app.me.id, mediaPath, hasHistory ? chat.messages[0]?.id : null, localItems,
-  ]), [app.me.id, mediaPath, hasHistory, chat.messages, localItems]);
+  const oldest = hasHistory ? chat.messages.find((m) => Number(m.id) > 0)?.id : null;
+  const mediaPath = `/api/chat/${enc}/media?kind=${tab}&limit=60` + (oldest ? `&before_message=${oldest}` : '');
+  const mediaKey = JSON.stringify([app.me.id, mediaPath]);
   const remote = usePaged<MediaItem>(complete ? null : mediaPath, 'items', mediaKey);
+  const combined = useMemo(() => {
+    if (complete || !remote.items.length) return localItems;
+    const items = [...localItems, ...remote.items];
+    return tab === 'link' || tab === 'invite' ? items : items.sort((a, b) => b.id - a.id);
+  }, [complete, localItems, remote.items, tab]);
   const media = complete
     ? { ...remote, items: localItems, next: null, loading: false, error: false }
-    : { ...remote, items: remote.loading && !remote.items.length ? localItems : remote.items };
+    : { ...remote, items: combined };
   const list = media;
   const sentinel = useSentinel(directPeer ? profileScroll : body, list.more, list.next != null && !list.loading);
 
@@ -501,7 +505,7 @@ export function ChatInfo({
                         </span>
                       </>
                     ) : (
-                      <LoadingMedia kind="image" key={a.thumb ?? a.url} src={a.thumb ?? a.url} placeholderColor={a.color} alt="" loading="lazy" decoding="async" draggable={false} />
+                      <LoadingMedia kind="image" src={galleryImageSource(a.url, a.thumb)} placeholderColor={a.color} alt="" loading="lazy" decoding="async" draggable={false} />
                     )}
                   </button>
                   </div>

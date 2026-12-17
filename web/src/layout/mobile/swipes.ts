@@ -123,7 +123,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
      */
     const bodyUnder = (): HTMLElement[] => {
       const under = slideUnder();
-      if (!under || under.matches('.m-settings')) return [];
+      if (!under || under.matches('.m-settings') || topSlide()?.matches('.m-full-info')) return [];
       return [...under.querySelectorAll<HTMLElement>(':scope > :not(.m-head)')];
     };
     /**
@@ -217,8 +217,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         // Faded like any lower screen, or their sharp text shows through the clearing frost. Under the frost Safari's
         // grey glass at opacity below 1 does not show.
         fade(P.cards, p);
-        // The clipped veil reveals the chat without changing the backdrop sampled by the moving profile.
-        if (!gesture.node.classList.contains('direct-profile-screen')) fade(P.body, p);
+        fade(P.body, p);
       } else {
         const k = o.current.canTab(x < 0 ? 1 : -1) ? 0.12 : 0.05;
         gesture.node.style.transform = `translateX(${x * k}px)`;
@@ -256,7 +255,8 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           s.node.dataset.swiping = '';
           // The screen's own frost blurs only during the gesture and its ending: a constant blur slowed theme changes.
           s.node.dataset.frost = '';
-          veilOn(s.node);
+          // The attachment screen already frosts the chat up to its moving edge.
+          if (!s.node.matches('.m-full-info')) veilOn(s.node);
           const head = s.node.querySelector<HTMLElement>(':scope > .m-head');
           const callHead = s.node.classList.contains('account-over-call')
             ? slideUnder()?.querySelector<HTMLElement>(':scope.with-direct-call > .m-head')

@@ -1,7 +1,13 @@
 import { useState, type ComponentPropsWithoutRef } from 'react';
 import { t } from '../../shared/i18n';
 
-type Props = ({ kind: 'image'; placeholderColor?: string } & ComponentPropsWithoutRef<'img'>) |
+const chatImages = new Set<string>();
+
+export function galleryImageSource(url: string, thumb?: string) {
+  return chatImages.has(url) ? url : thumb ?? url;
+}
+
+type Props = ({ kind: 'image'; placeholderColor?: string; rememberForGallery?: boolean } & ComponentPropsWithoutRef<'img'>) |
   ({ kind: 'video' } & ComponentPropsWithoutRef<'video'>);
 
 export function LoadingMedia(props: Props) {
@@ -9,8 +15,15 @@ export function LoadingMedia(props: Props) {
   const done = () => setSettled(true);
   let element;
   if (props.kind === 'image') {
-    const { kind, placeholderColor, ...media } = props;
-    element = <img {...media} onLoad={done} onError={done} ref={(el) => { if (el?.complete) done(); }} />;
+    const { kind, placeholderColor, rememberForGallery, ...media } = props;
+    element = <img {...media} onLoad={() => {
+      if (rememberForGallery && media.src) {
+        chatImages.delete(media.src);
+        chatImages.add(media.src);
+        if (chatImages.size > 2000) chatImages.delete(chatImages.values().next().value!);
+      }
+      done();
+    }} onError={done} ref={(el) => { if (el?.complete) done(); }} />;
   } else {
     const { kind, ...media } = props;
     const ready = media.preload === 'metadata' ? 1 : 2;

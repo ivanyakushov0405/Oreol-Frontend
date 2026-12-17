@@ -32,20 +32,27 @@ async def direct_chat_events(websocket: WebSocket):
     watchers = hub.direct_watchers.setdefault(uid, set())
     watchers.add(websocket)
     try:
+        await hub.join_presence(websocket, user["username"], websocket.query_params.get("hidden") == "1")
         await restore_calls(uid, websocket, websocket.query_params.get("resumeCall"))
         while True:
             try:
                 data = json.loads(await websocket.receive_text())
             except ValueError:
                 continue
-            if isinstance(data, dict) and data.get("type") == "call":
-                await handle_call(user, websocket, data)
+            if isinstance(data, dict):
+                if data.get("type") == "call":
+                    await handle_call(user, websocket, data)
+                elif data.get("type") == "hidden":
+                    await hub.set_hidden(websocket, user["username"], bool(data.get("on")))
+                elif data.get("type") == "ping":
+                    await websocket.send_json({"type": "pong"})
     except WebSocketDisconnect:
         pass
     finally:
         watchers.discard(websocket)
         if not watchers:
             hub.direct_watchers.pop(uid, None)
+        await hub.set_hidden(websocket, user["username"], True)
         call = calls.get(uid)
         if call and call.sockets.get(uid) is websocket:
             asyncio.create_task(end_after_disconnect(call, uid, websocket))

@@ -94,6 +94,7 @@ export interface MessageActions {
   ready?: boolean;
   more?: boolean;
   loadingOlder?: boolean;
+  olderError?: boolean;
   onOlder?: () => void;
 }
 
@@ -139,7 +140,16 @@ export function dropSpot(room: string) {
 const READ_EDGE_TOLERANCE = 2;
 /** Pages of older history loaded at most to find a saved spot after a reload. */
 const SEEK_PAGES = 8;
-const SKELETON_ROWS = ['58%', '42%', '66%', '36%', '52%', '62%', '40%', '48%'];
+const SKELETON_WIDTHS = [132, 178, 116, 218, 164, 258, 204, 148];
+
+function MessageSkeletons({ direct }: { direct?: boolean }) {
+  return SKELETON_WIDTHS.map((width, index) => (
+    <div key={index} className="msg skel-row" aria-hidden="true">
+      {!direct && <span className="skel-avatar" />}
+      <span className="skel-msg" style={{ width }} />
+    </div>
+  ));
+}
 /** A pause longer than this between two messages of one person starts a new group. */
 const GROUP_GAP_MS = 10 * 60 * 1000;
 
@@ -232,6 +242,7 @@ function MessageListImpl({
   lang: shownLang,
   more,
   loadingOlder,
+  olderError,
   onOlder,
   sent,
   onResult,
@@ -258,10 +269,10 @@ function MessageListImpl({
     ready && !!more && (unreadBeforeWindow ||
       (firstNew < 0 && spotId > 0 && spotAt < 0 && Number(all[0]?.id) > spotId)) && sought.current.pages < SEEK_PAGES;
   useEffect(() => {
-    if (!seeking || loadingOlder) return;
+    if (!seeking || loadingOlder || olderError) return;
     sought.current.pages++;
     onOlder?.();
-  }, [seeking, loadingOlder, all.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [seeking, loadingOlder, olderError, all.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [firstIdx, endIdx] = useMemo(() => {
     const n = all.length;
     // Before the window is set, it already covers the saved spot (same as the effect below): the default window showed the end first and jumped.
@@ -624,11 +635,11 @@ function MessageListImpl({
       const cs = getComputedStyle(el);
       const top = box.top + parseFloat(cs.paddingTop || '0');
       floatDay(el, box, top);
-      const bottom = box.bottom - parseFloat(cs.paddingBottom || '0');
+      const field = el.parentElement?.querySelector<HTMLElement>(':scope > .composer .field');
+      const bottom = Math.min(box.bottom - parseFloat(cs.paddingBottom || '0'), field?.getBoundingClientRect().top ?? box.bottom);
       // not before the first screen is placed: it may flash at the end and would mark everything read
       if (onSeenRef.current && placed.current === room && box.height > 0) {
         // Read visible rows up to the composer edge, allowing fractional layout and scroll rounding.
-        const field = el.parentElement?.querySelector<HTMLElement>(':scope > .composer .field');
         const cut = Math.min(field?.getBoundingClientRect().top ?? bottom, box.bottom);
         const rows = el.querySelectorAll<HTMLElement>(':scope > [data-mid]');
         for (let i = rows.length - 1; i >= 0; i--) {
@@ -743,14 +754,24 @@ function MessageListImpl({
     // Also once the row window is ready: a list mounted with messages already loaded (a chat reopened on the phone)
     // gets it a render later, and without this its first screen was never placed and nothing was marked read.
   }, [messages, !!cur, sent, room, ready]); // eslint-disable-line react-hooks/exhaustive-deps
-  // A history page arrived while the list is still at the top: show the next part right away.
+  // Keep a server page ahead of the rendered window, even before the first scroll.
+  useEffect(() => {
+    if (ready && more && hidden <= STEP * 2 && !loadingOlder && !olderError) onOlder?.();
+  }, [ready, more, hidden, loadingOlder, olderError, onOlder]);
+
   useEffect(() => {
     const el = ref.current;
-    if (el && hidden > 0 && !stick.current && el.scrollTop < el.clientHeight * 1.5) reveal();
-  }, [hidden > 0]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The composer height (--composer-h) arrives after the first render and changes the bottom padding;
-  // without this the last messages stayed under the composer.
-  useEffect(() => {
+    const marker = head.current;
+    if (!el || !marker || !ready || !hidden) return;
+    // Recheck the marker after each prepend, including when a restored viewport is already at the top.
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) reveal();
+    }, { root: el, rootMargin: '100% 0px 0px' });
+    observer.observe(marker);
+    return () => observer.disconnect();
+  }, [room, hidden, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Keep the bottom of the message list aligned with the composer before the next paint.
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     let settle = 0;
@@ -782,6 +803,12 @@ function MessageListImpl({
         pin();
       });
     };
+    const composerHeight = () => {
+      full();
+      if (prevTop.current) prevTop.current.h = el.scrollHeight;
+    };
+    const chat = el.parentElement;
+    chat?.addEventListener('oreol:composer-height', composerHeight);
     const ro = new ResizeObserver(() => {
       if (holding.current === roomRef.current) toSpot(el);
       else if (stick.current) el.scrollTop = rest(el);
@@ -819,6 +846,7 @@ function MessageListImpl({
       ro.disconnect();
       mo.disconnect();
       composerObserver.disconnect();
+      chat?.removeEventListener('oreol:composer-height', composerHeight);
       surface?.removeEventListener('animationend', schedule);
       document.removeEventListener('visibilitychange', schedule);
     };
@@ -1274,7 +1302,6 @@ function MessageListImpl({
         // Near the top: reveal what is already loaded first, and ask the server early while memory still has a buffer.
         if (el.scrollTop < el.clientHeight * 2.5) reveal();
         else if (below > 0 && gap < el.clientHeight * 1.5) revealDown();
-        if (more && hidden < STEP * 2) onOlder?.();
         if (prevTop.current) prevTop.current.h = el.scrollHeight;
         cancelPress();
         report();
@@ -1283,12 +1310,9 @@ function MessageListImpl({
       }}
     >
       <div className="chat-head-room" ref={head} aria-hidden />
-      {(more || hidden > 0) && messages.length > 0 && (
+      {!hidden && (loadingOlder || olderError) && messages.length > 0 && (
         <div className="chat-older" aria-live="polite">
-          {/* placeholder rows: a fast fling runs into them and slows down instead of stopping dead at the edge */}
-          {SKELETON_ROWS.map((w, i) => (
-            <span key={i} className={'skel skel-msg' + (i % 3 === 1 ? ' mine' : '')} style={{ width: w }} />
-          ))}
+          {olderError ? <button type="button" className="btn-chip" onClick={onOlder}>{t('Повторить')}</button> : <MessageSkeletons direct={direct} />}
           {loadingOlder && <span className="sr-only" role="status">{t('Загружаем более старые сообщения')}</span>}
         </div>
       )}
@@ -1299,9 +1323,7 @@ function MessageListImpl({
       ) : (
         // Until the history arrives: a welcome or "connecting" text flashed here before the first messages.
         <div className="chat-older chat-wait" aria-hidden>
-          {SKELETON_ROWS.map((w, i) => (
-            <span key={i} className={'skel skel-msg' + (i % 3 === 1 ? ' mine' : '')} style={{ width: w }} />
-          ))}
+          <MessageSkeletons direct={direct} />
         </div>
       )}
       {viewer && <PhotoViewer photos={viewer.photos} start={viewer.i} onClose={() => setViewer(null)} />}

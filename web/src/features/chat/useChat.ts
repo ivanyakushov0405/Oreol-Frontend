@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, putUser, type PublicUser } from '../../shared/api';
-import { voiceNow } from '../voice/voiceNow';
-import { callMessageStage, firstPhotoUrl, isCallMessage, previewText, SERVER_DELETED, SERVER_NICKNAME_CHANGED, SERVER_UPDATED, type ChatMessage, type Server, type ServerNicknameChange, type Status } from '../../shared/model';
+import { callMessageStage, firstPhotoUrl, isCallMessage, previewText, SERVER_DELETED, SERVER_NICKNAME_CHANGED, SERVER_UPDATED, type ChatMessage, type Server, type ServerNicknameChange } from '../../shared/model';
 
 type ServerEvent =
   | { type: 'unread'; room?: string; message?: ChatMessage | null }
@@ -13,7 +12,6 @@ type ServerEvent =
   | { type: 'deleted'; ids: (number | string)[] }
   | { type: 'forwarded'; to: string; count: number }
   | { type: 'typing'; user: string }
-  | { type: 'presence'; statuses: Record<string, Status> }
   | { type: 'profile'; user: PublicUser }
   | { type: 'voice'; user: string }
   | { type: 'server'; server: Server }
@@ -51,10 +49,6 @@ export type NewMessage = { room: string; message: ChatMessage; update?: boolean 
 const announce = (room: string, message: ChatMessage, update = false) =>
   window.dispatchEvent(new CustomEvent<NewMessage>(NEW_MESSAGE, { detail: { room, message, update } }));
 
-/** On a phone the app in the background means the user left: they show offline (desktop tabs stay online). */
-const phone = () => matchMedia('(pointer: coarse)').matches;
-const away = () => phone() && document.visibilityState === 'hidden' && !voiceNow.on;
-
 export function useChat(room: string | null, user: string) {
   const cacheKey = JSON.stringify([user, room]);
   const cached = room ? chatCache.get(cacheKey) : undefined;
@@ -65,7 +59,6 @@ export function useChat(room: string | null, user: string) {
   const [view, setView] = useState<'all' | 'pinned'>('all');
   /** Request for ChatBody to scroll to a message, set by reveal(). */
   const [jumpReq, setJumpReq] = useState<{ id: number; n: number } | null>(null);
-  const [statuses, setStatuses] = useState<Record<string, Status>>({});
   const [typing, setTyping] = useState<Record<string, number>>({});
   const [connected, setConnected] = useState(false);
   const [reads, setReads] = useState<Record<string, number>>(cached?.reads ?? NO_READS);
@@ -81,6 +74,7 @@ export function useChat(room: string | null, user: string) {
   const lastTypingSent = useRef(0);
   const [hasMore, setHasMore] = useState(cached?.more ?? false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState(false);
   const olderBusy = useRef(false);
   const msgsRef = useRef(messages);
   msgsRef.current = messages;
@@ -112,6 +106,7 @@ export function useChat(room: string | null, user: string) {
     setSentRead(0);
     setFloor(0);
     setHasMore(cached?.more ?? false);
+    setOlderError(false);
     setLoaded(cached ? room : null);
     setSynced(null);
     readSent.current = cached?.reads[user] ?? 0;
@@ -148,7 +143,6 @@ export function useChat(room: string | null, user: string) {
       ws.onopen = () => {
         attempt = 0;
         setConnected(true);
-        if (away()) ws.send(JSON.stringify({ type: 'hidden', on: true }));
       };
       ws.onmessage = (e) => {
         // A socket already replaced (another room or a reconnect) must not touch the state.
@@ -159,7 +153,11 @@ export function useChat(room: string | null, user: string) {
           // On reconnect keep the older messages already loaded.
           const first = ev.messages.length ? Number(ev.messages[0].id) : Infinity;
           const more = ev.more ?? ev.messages.length >= PAGE;
-          const older = more ? msgsRef.current.filter((m) => Number(m.id) < first && !m.leaving) : [];
+          // A fresh page can start beyond the cached history after time away.
+          // Only keep the older prefix if the two histories meet at the page boundary.
+          const previous = msgsRef.current;
+          const boundary = more ? previous.findIndex((m) => Number(m.id) === first) : -1;
+          const older = boundary > 0 ? previous.slice(0, boundary).filter((m) => !m.leaving) : [];
           setMessages(older.length ? [...older, ...ev.messages] : ev.messages);
           if (!older.length) setHasMore(more);
           setLoaded(room);
@@ -223,7 +221,6 @@ export function useChat(room: string | null, user: string) {
             return rest;
           });
         } else if (ev.type === 'typing') setTyping((t) => ({ ...t, [ev.user]: Date.now() }));
-        else if (ev.type === 'presence') setStatuses(ev.statuses);
         else if (ev.type === 'profile') putUser(ev.user);
         else if (ev.type === 'voice') window.dispatchEvent(new Event(VOICE_CHANGED));
         else if (ev.type === 'server') window.dispatchEvent(new CustomEvent<Server>(SERVER_UPDATED, { detail: ev.server }));
@@ -249,8 +246,6 @@ export function useChat(room: string | null, user: string) {
     // Back in the app (the phone killed the socket in the background) or online again:
     // reconnect now instead of waiting for the retry timer, which could reach 8 s.
     const wake = () => {
-      const ws0 = wsRef.current;
-      if (ws0?.readyState === WebSocket.OPEN && phone()) ws0.send(JSON.stringify({ type: 'hidden', on: away() }));
       if (closed || document.visibilityState !== 'visible') return;
       const ws = wsRef.current;
       if (ws?.readyState === WebSocket.OPEN) {
@@ -390,6 +385,7 @@ export function useChat(room: string | null, user: string) {
     if (!oldest) return;
     olderBusy.current = true;
     setLoadingOlder(true);
+    setOlderError(false);
     try {
       const d = await api<{ messages: ChatMessage[]; more: boolean }>(`/api/chat/${encodeURIComponent(r)}/history?before=${oldest.id}&limit=${PAGE}`);
       if (roomRef.current !== r) return;
@@ -399,7 +395,7 @@ export function useChat(room: string | null, user: string) {
       });
       setHasMore(d.more);
     } catch {
-      /* ignore */
+      if (roomRef.current === r) setOlderError(true);
     } finally {
       olderBusy.current = false;
       setLoadingOlder(false);
@@ -446,6 +442,7 @@ export function useChat(room: string | null, user: string) {
     jumpReq,
     hasMore: stale ? !!early?.more : hasMore,
     loadingOlder: stale ? false : loadingOlder,
+    olderError: !stale && olderError,
     loadOlder,
     room: loaded,
     synced: synced === room && loaded === room,
@@ -457,7 +454,6 @@ export function useChat(room: string | null, user: string) {
     markRead,
     view,
     setView,
-    statuses,
     typingUsers: Object.keys(typing),
     connected,
     send,

@@ -469,6 +469,13 @@ async def media(key: str, request: Request):
     conn.close()
     if not att or not S3_ACCESS_KEY:
         return JSONResponse({"error": "not found"}, status_code=404)
+    cache_headers = {}
+    if private and not is_file_key(key):
+        # Recheck room access before reusing the browser's copy of an immutable media object.
+        etag = f'"{key}"'
+        cache_headers = {"Cache-Control": "private, no-cache", "ETag": etag, "Vary": "Cookie, Authorization"}
+        if etag in [tag.strip().removeprefix("W/") for tag in request.headers.get("if-none-match", "").split(",")]:
+            return Response(status_code=304, headers=cache_headers)
     # Browsers (Safari especially) read video in Range chunks and will not play without it.
     rng = RANGE_RE.match(request.headers.get("range", "").strip())
     if rng and not (rng[1] or rng[2]):
@@ -497,6 +504,7 @@ async def media(key: str, request: Request):
         headers["Cache-Control"] = "private, max-age=31536000, immutable"
     if private:
         headers["Cache-Control"] = "private, no-store"
+        headers.update(cache_headers)
     if obj.get("ContentLength") is not None:
         headers["Content-Length"] = str(obj["ContentLength"])
     status = 200

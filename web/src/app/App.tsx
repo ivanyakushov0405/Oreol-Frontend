@@ -19,6 +19,7 @@ import { Mobile } from '../layout/mobile/Mobile';
 import { api, clearUsers, hasSession, putUsers, SESSION_EXPIRED, setSession, type Me } from '../shared/api';
 import { localizeServer, SERVER_DELETED, SERVER_LEFT, SERVER_UPDATED, type Server } from '../shared/model';
 import { ConnBanner } from '../shared/ui/Toast';
+import { Icon } from '../shared/icons';
 import { installSlidePick } from '../shared/slidePick';
 import { Backdrop } from './Backdrop';
 import { parseRoute, paths, useUrlSync } from './router';
@@ -81,22 +82,27 @@ function Shell(props: {
 
 function ErrorScreen({ text, retry, onLogout }: { text: string; retry: () => void; onLogout?: () => void }) {
   return (
-    <>
-      <div className="empty-state error-screen" role="alert">
-        <b>{t('Не удалось загрузить Ореол')}</b>
-        <span>{text}</span>
-        <div className="row">
-          <button className="btn btn-primary" onClick={retry}>
+    <main className="error-screen">
+      <div className="card error-screen-notice">
+        <div className="error-screen-message" role="alert">
+          <span className="server-invite-expired-icon" aria-hidden="true"><Icon name="broken-torus" size={30} /></span>
+          <div className="error-screen-copy">
+            <strong>{t('Не удалось загрузить Ореол')}</strong>
+            <p>{text}</p>
+          </div>
+        </div>
+        <div className="error-screen-actions">
+          <button type="button" className="btn btn-primary" onClick={retry}>
             {t('Повторить')}
           </button>
           {onLogout && (
-            <button className="btn btn-secondary" onClick={onLogout}>
+            <button type="button" className="btn btn-secondary" onClick={onLogout}>
               {t('Выйти')}
             </button>
           )}
         </div>
       </div>
-    </>
+    </main>
   );
 }
 

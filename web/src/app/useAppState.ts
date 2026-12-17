@@ -139,7 +139,7 @@ export function useAppState(
     setChatPatternState(v);
     lsSet(LS_PATTERN, v ? '1' : '0');
   };
-  const [liveBg, setLiveBgState] = useState(() => lsGet(LS_LIVE_BG) === '1');
+  const [liveBg, setLiveBgState] = useState(() => lsGet(LS_LIVE_BG) !== '0');
   const setLiveBg = (v: boolean) => {
     setLiveBgState(v);
     lsSet(LS_LIVE_BG, v ? '1' : '0');
@@ -204,13 +204,7 @@ export function useAppState(
   const general = useChat(textChannel?.room ?? null, name);
   const lobby = useChat(voice.state === 'connected' && !voice.server?.startsWith('call-') ? voice.channel : voiceChannel?.room ?? null, name);
   const { servers: serverUnread, rooms: roomUnread } = useServerUnread(name, serverId, general.myRead, lobby.myRead);
-  // A freshly opened socket has no presence yet: keep the last known one instead of showing everyone offline.
-  const lastStatuses = useRef<Record<string, Status>>({});
-  const statuses = useMemo(() => {
-    const next = { ...lobby.statuses, ...general.statuses };
-    if (!Object.keys(next).length) return lastStatuses.current;
-    return (lastStatuses.current = next);
-  }, [general.statuses, lobby.statuses]);
+  const [statuses, setPresence] = useState<Record<string, Status>>({});
   // Who went offline while we watched: their last visit is now, until the member list reloads.
   const prevStatuses = useRef(statuses);
   const [seenNow, setSeenNow] = useState<Record<string, string>>({});
@@ -420,6 +414,7 @@ export function useAppState(
     status,
     setStatus,
     statusOf,
+    setPresence,
     voice,
     servers,
     server,

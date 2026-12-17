@@ -239,8 +239,6 @@ async def api_ws(websocket: WebSocket, room: str):
                         await hub.send(room, {"type": "read", "user": user, "id": last})
                         if room.startswith("dm-"):
                             await hub.nudge_unread(room)
-            elif kind == "hidden":
-                await hub.set_hidden(websocket, user, bool(data.get("on")))
             elif kind == "typing":
                 event = {"type": "typing", "user": user}
                 await hub.send(room, event, skip=websocket)
@@ -341,7 +339,7 @@ def chat_access(request: Request, room: str):
 
 
 @router.get("/api/chat/{room}/media")
-async def chat_media(room: str, kind: str, request: Request, before: int | None = None, limit: int = 60):
+async def chat_media(room: str, kind: str, request: Request, before: int | None = None, limit: int = 60, before_message: int | None = None):
     """Chat showcase: photos, GIFs, videos, files or links, newest first. `next` is the cursor for older items."""
     row, err = chat_access(request, room)
     if err:
@@ -353,8 +351,8 @@ async def chat_media(room: str, kind: str, request: Request, before: int | None 
         rows = conn.execute(
             "SELECT a.id, a.key, a.mime, a.width, a.height, a.name, a.size, a.color, m.id AS msg, m.username, m.timestamp "
             f"FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.room = ? AND {hidden} "
-            f"AND {CHAT_MEDIA_KINDS[kind]} AND a.id < ? ORDER BY a.id DESC LIMIT ?",
-            (room, row["id"], before or 2**62, limit),
+            f"AND {CHAT_MEDIA_KINDS[kind]} AND m.id < ? AND a.id < ? ORDER BY a.id DESC LIMIT ?",
+            (room, row["id"], before_message or 2**62, before or 2**62, limit),
         ).fetchall()
         conn.close()
         items = [{**att_json(r), "msg": r["msg"], "user": r["username"], "ts": to_iso(r["timestamp"])} for r in rows]
@@ -362,7 +360,7 @@ async def chat_media(room: str, kind: str, request: Request, before: int | None 
     if kind not in ("link", "invite"):
         conn.close()
         return JSONResponse({"error": "Неизвестный раздел"}, status_code=400)
-    items, cursor, done = [], before or 2**62, False
+    items, cursor, done = [], min(before or 2**62, before_message or 2**62), False
     # links are pulled out of message text, so messages are scanned in pages until enough links are found
     while len(items) < limit and not done:
         rows = conn.execute(
