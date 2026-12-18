@@ -260,13 +260,6 @@ export function useAppState(
     if (memberRows?.length && Object.keys(statuses).some((n) => !memberRows.some((m) => m.username === n))) void loadMembers();
   }, [statuses]); // eslint-disable-line react-hooks/exhaustive-deps
   const statusOf = useCallback((n: string): Status => (n === name ? status : statuses[n] ?? 'offline'), [name, status, statuses]);
-  const members = useMemo(
-    () => (memberRows ?? []).map((m) => ({ ...m, status: statusOf(m.username), lastSeen: seenNow[m.username] ?? m.lastSeen })),
-    [memberRows, statusOf, seenNow],
-  );
-  const lastSeenOf = useCallback((n: string) => members.find((m) => m.username === n)?.lastSeen ?? null, [members]);
-  const membersOnline = members.filter((m) => m.status !== 'offline');
-  const membersOffline = members.filter((m) => m.status === 'offline');
   const membersReady = memberRows !== undefined;
   /** In voice in the voice channel shown on this server (the one its voice screen and lobby chat show). */
   const inVoiceHere = voice.state !== 'idle' && !!voiceChannel && voice.channel === voiceChannel.room;
@@ -278,19 +271,58 @@ export function useAppState(
   if (voice.state === 'connecting') hideSelfUntil.current = 0;
   wasLive.current = voice.state === 'connected';
   const roster = useVoiceRoster(serverId);
+  const lastLiveTimer = useRef<{ room: string; startedAt: number; hadOthers: boolean; roster: typeof roster } | null>(null);
+  if (voice.state === 'connected' && voice.channel && voice.startedAt !== null) {
+    lastLiveTimer.current = { room: voice.channel, startedAt: voice.startedAt, hadOthers: voice.peers.some((p) => !p.isLocal), roster };
+  }
   const liveIn = (room: string) => voice.state === 'connected' && voice.channel === room;
+  const hideSelf = hideSelfUntil.current > Date.now();
+  const rosterIn = (room: string) => {
+    const dropSelf = hideSelf || (voice.state !== 'idle' && voice.channel !== room);
+    return (roster[room] ?? NO_ENTRIES).filter((r) => !(dropSelf && r.identity === name));
+  };
   /** Who is in a voice channel of this server: from LiveKit when we are in it, otherwise from the polled roster. */
   const usersIn = (room: string): VoicePeer[] => {
     if (liveIn(room)) return voice.peers;
     // We are elsewhere (or just left): the roster may still list us here for a moment.
-    const dropSelf = hideSelfUntil.current > Date.now() || (voice.state !== 'idle' && voice.channel !== room);
-    const list: VoicePeer[] = (roster[room] ?? NO_ENTRIES)
-      .filter((r) => !(dropSelf && r.identity === name))
+    const list: VoicePeer[] = rosterIn(room)
       .map((r) => ({ identity: r.identity, isLocal: r.identity === name, speaking: false, micMuted: r.isMuted, deafened: Boolean(r.deafened), camOn: Boolean(r.camera), screenOn: Boolean(r.screen), mobile: Boolean(r.mobile) }));
     // While connecting (e.g. after reload) show ourselves in the channel right away.
     if (voice.state === 'connecting' && voice.channel === room && !list.some((r) => r.identity === name))
       list.push({ identity: name, isLocal: true, speaking: false, micMuted: false, deafened: false, mobile: IS_MOBILE_DEVICE });
     return list;
+  };
+  // Voice presence is visible only to members of the server hosting that channel.
+  const voiceMembers = useMemo(() => {
+    const found = new Map<string, Channel>();
+    for (const channel of server.channels) {
+      if (channel.kind !== 'voice') continue;
+      for (const peer of usersIn(channel.room)) found.set(peer.identity, channel);
+    }
+    return found;
+  }, [server.channels, roster, voice.state, voice.channel, voice.peers, name, hideSelf]);
+  const members = useMemo(() => (memberRows ?? []).map((m) => {
+    const status = statusOf(m.username);
+    return {
+      ...m,
+      status: status === 'offline' && voiceMembers.has(m.username) ? 'online' as const : status,
+      lastSeen: seenNow[m.username] ?? m.lastSeen,
+    };
+  }), [memberRows, statusOf, seenNow, voiceMembers]);
+  const lastSeenOf = useCallback((n: string) => seenNow[n] ?? (n === name ? me.lastSeen : members.find((m) => m.username === n)?.lastSeen) ?? null,
+    [seenNow, name, me.lastSeen, members]);
+  const membersOnline = members.filter((m) => m.status !== 'offline');
+  const membersOffline = members.filter((m) => m.status === 'offline');
+  const voiceStartedAt = (room: string): number | null => {
+    if (liveIn(room)) return voice.startedAt;
+    const last = lastLiveTimer.current;
+    // Keep the live timer visible while waiting for the roster after leaving a populated room.
+    if (last?.room === room && last.hadOthers && last.roster === roster) return last.startedAt;
+    let start = Infinity;
+    for (const peer of rosterIn(room)) {
+      if (peer.startedAt) start = Math.min(start, peer.startedAt);
+    }
+    return Number.isFinite(start) ? start : null;
   };
   const joinVoice = (c?: Channel) => {
     const ch = c ?? voiceChannel;
@@ -313,7 +345,9 @@ export function useAppState(
     const prev = status;
     setStatusState(s);
     setMe({ ...me, status: s });
-    api('/api/status', { method: 'PUT', body: { status: s } }).catch(() => {
+    api<{ status: Status; lastSeen: string | null }>('/api/status', { method: 'PUT', body: { status: s } }).then(({ lastSeen }) => {
+      if (s === 'offline' && lastSeen) setSeenNow((seen) => ({ ...seen, [name]: lastSeen }));
+    }).catch(() => {
       setStatusState(prev);
       show(t('Не удалось сменить статус'), 'error');
     });
@@ -384,7 +418,7 @@ export function useAppState(
   const voiceSource = voiceChannel ? voiceSourceOf(voiceChannel.room) : 'roster';
   const voiceUsers: VoicePeer[] = voiceChannel ? usersIn(voiceChannel.room) : NO_PEERS;
   /** The voice channel of this server someone is in, if any. */
-  const voiceWhere = (who: string) => voices.find((c) => usersIn(c.room).some((p) => p.identity === who)) ?? null;
+  const voiceWhere = (who: string) => voiceMembers.get(who) ?? null;
 
   return {
     name,
@@ -427,6 +461,7 @@ export function useAppState(
     pickChannel,
     voiceChannel,
     usersIn,
+    voiceStartedAt,
     voiceSourceOf,
     voiceWhere,
     members,

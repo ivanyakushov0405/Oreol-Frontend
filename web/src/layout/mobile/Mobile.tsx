@@ -1012,7 +1012,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           name={card}
           me={card === app.name}
           at={{ x: 0, y: 0 }}
-          status={app.statusOf(card)}
+          status={cardMember?.status ?? app.statusOf(card)}
           serverName={app.server.name}
           since={cardMember?.joinedAt ? new Date(cardMember.joinedAt) : new Date()}
           onClose={() => setCard(null)}

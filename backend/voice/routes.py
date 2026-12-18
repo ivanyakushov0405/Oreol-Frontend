@@ -14,6 +14,17 @@ from backend.voice.direct_calls import calls, rooms
 
 router = APIRouter()
 
+VOICE_STARTED_ATTRIBUTE = "voiceStartedAt"
+
+
+def participant_voice_start(participant) -> int | None:
+    joined = participant.joined_at * 1000 or participant.joined_at_ms
+    try:
+        started = int(participant.attributes.get(VOICE_STARTED_ATTRIBUTE, "0"))
+    except (TypeError, ValueError):
+        started = 0
+    return min((value for value in (joined, started) if value > 0), default=None)
+
 def track_source(track) -> int:
     """LiveKit track source (protobuf enum, an int): 1 camera, 2 microphone, 3 screen."""
     try:
@@ -56,6 +67,10 @@ async def rooms_participants(room_names: list[str]) -> dict[str, list]:
             except Exception as e:
                 print(f"Error fetching participants of {name}: {e}")
                 continue
+            session_start = min(
+                (start for p in results.participants if (start := participant_voice_start(p)) is not None),
+                default=None,
+            )
             out[name] = [
                 {
                     "identity": p.identity,
@@ -64,6 +79,7 @@ async def rooms_participants(room_names: list[str]) -> dict[str, list]:
                     "deafened": is_participant_deafened(p),
                     "camera": has_live_track(p, 1),
                     "screen": has_live_track(p, 3),
+                    "startedAt": session_start,
                     # device type comes from the token attribute (phone icon next to the name)
                     "mobile": p.attributes.get("device") == "mobile",
                 }
@@ -135,16 +151,27 @@ async def api_token(request: Request):
         can_subscribe=True,
         can_update_own_metadata=True,  # the "deafened" flag travels in participant metadata
     )
+    attributes = {"device": "mobile" if data.get("device") == "mobile" else "desktop"}
+    # A reload can replace a participant that is still in the room. Carry its session start only while it exists.
+    if data.get("resume") is True and not room.startswith("call-"):
+        try:
+            async with api.LiveKitAPI(LK_API_URL, LK_API_KEY, LK_API_SECRET) as lk:
+                previous = await lk.room.get_participant(api.RoomParticipantIdentity(room=room, identity=username))
+            started = participant_voice_start(previous)
+            if started is not None:
+                attributes[VOICE_STARTED_ATTRIBUTE] = str(started)
+        except Exception:
+            pass
     token = (
         api.AccessToken(LK_API_KEY, LK_API_SECRET)
         .with_identity(username)
         .with_name(username)
         .with_grants(grant)
-        .with_attributes({"device": "mobile" if data.get("device") == "mobile" else "desktop"})
+        .with_attributes(attributes)
         .to_jwt()
     )
     VOICE_TOKEN_AT[username] = time.time()
-    return {"token": token, "url": LK_SERVER_URL, "room": room}
+    return {"token": token, "url": LK_SERVER_URL, "room": room, "serverTime": int(time.time() * 1000)}
 
 
 # Tab closed while in voice. The client sends no "leave" on unload (so a reload keeps you in the channel),
@@ -225,4 +252,4 @@ async def api_voice_participants(request: Request, server: str = "rg"):
     found = await rooms_participants([v["lk_room"] for v in voices])
     rooms = {v["room"]: found.get(v["lk_room"], []) for v in voices}
     # "participants" is everyone on the server, for the server icon's count.
-    return {"participants": [p for people in rooms.values() for p in people], "rooms": rooms}
+    return {"participants": [p for people in rooms.values() for p in people], "rooms": rooms, "serverTime": int(time.time() * 1000)}

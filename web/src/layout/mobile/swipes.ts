@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { directRowOwnsSwipe } from '../../features/chat/directRowSwipe';
 
 /**
  * Phone gestures on the stage:
@@ -52,6 +53,15 @@ const wipe = (list: Iterable<HTMLElement>, edge: number | null, tr?: string, dx 
   });
 };
 const UNDER_BOX = ':scope > .m-under.dim:not(.tabbar)';
+const VOICE_REVEAL = '.m-voice-swipe-bg, .m-voice > .tiles > .tile, .m-voice > .controls-bar > :is(.controls, .join-bar), .m-voice > .join-card';
+type VoiceReveal = { node: HTMLElement; right: number };
+// Clip each glass surface at the moving chat edge without fading its contents or clipping its parent.
+const revealVoice = (items: VoiceReveal[], edge: number, tr?: string) => {
+  for (const { node, right } of items) {
+    if (tr) node.style.setProperty('transition', `clip-path ${tr}`, 'important');
+    node.style.setProperty('clip-path', `inset(-40px ${(right - edge).toFixed(1)}px -40px -40px)`, 'important');
+  }
+};
 const shift = (list: Iterable<HTMLElement>, v: string | null, tr = 'none') => {
   for (const n of list) {
     if (v === null) (n.style.removeProperty('transform'), n.style.removeProperty('transition'));
@@ -67,7 +77,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
     const el = stage.current;
     if (!el) return;
     /** What a move writes to, found once when the gesture starts: queries (some with :has) and rect reads on every move cost frames. */
-    type Parts = { w: number; head: HTMLElement | null; accountHeads: HTMLElement[]; under: HTMLElement[]; boxes: HTMLElement[]; cards: HTMLElement[]; body: HTMLElement[]; panels: HTMLElement[] };
+    type Parts = { w: number; head: HTMLElement | null; accountHeads: HTMLElement[]; under: HTMLElement[]; boxes: HTMLElement[]; cards: HTMLElement[]; body: HTMLElement[]; panels: HTMLElement[]; voiceItems: VoiceReveal[] };
     /** trail: recent finger positions (x, time) for the speed at release. */
     type S = { id: number; x: number; y: number; t: number; kind: 'back' | 'tab'; node: HTMLElement; active: boolean; dx: number; parts?: Parts; trail: [number, number][] };
     let s: S | null = null;
@@ -75,6 +85,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
     let swipeFrame: number | null = null;
     /** Frost over the lower screen during a back swipe: right under the upper one, at its level, clearing as it moves. */
     let veil: HTMLElement | null = null;
+    let voiceBackground: HTMLElement | null = null;
     const veilOn = (node: HTMLElement) => {
       veil?.remove();
       veil = document.createElement('div');
@@ -92,7 +103,9 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
     const veilOff = () => {
       veil?.remove();
       veil = null;
-      for (const n of el.querySelectorAll<HTMLElement>(':scope > [data-frost]')) delete n.dataset.frost;
+      voiceBackground?.remove();
+      voiceBackground = null;
+      for (const n of el.querySelectorAll<HTMLElement>(':scope > [data-frost], .m-voice-chat[data-frost]')) delete n.dataset.frost;
     };
 
     /**
@@ -138,7 +151,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         cancelAnimationFrame(swipeFrame);
         swipeFrame = null;
       }
-      for (const n of el.querySelectorAll<HTMLElement>(':scope > .m-slide, :scope > .m-slide > .m-head, :scope > .m-under')) {
+      for (const n of el.querySelectorAll<HTMLElement>(':scope > .m-slide, :scope > .m-slide > .m-head, :scope > .m-under, .m-voice-chat')) {
         n.style.removeProperty('transform');
         n.style.removeProperty('transition');
         n.style.removeProperty('--account-header-swipe');
@@ -148,6 +161,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
       for (const u of el.querySelectorAll<HTMLElement>(UNDER)) u.style.removeProperty('transition');
       for (const n of el.querySelectorAll<HTMLElement>(':scope > .m-under')) fade(n.querySelectorAll<HTMLElement>(PANELS), null);
       wipe(el.querySelectorAll<HTMLElement>(':scope > .m-settings > :not(.m-head) > *'), null);
+      wipe(el.querySelectorAll<HTMLElement>(VOICE_REVEAL), null);
       fade(el.querySelectorAll<HTMLElement>(':scope > .m-settings > :not(.m-head) > *'), null);
       for (const b of el.querySelectorAll<HTMLElement>(':scope > .m-slide:not(.m-settings) > :not(.m-head)')) {
         b.style.removeProperty('opacity');
@@ -181,11 +195,12 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         }
       }
       const t = e.target as HTMLElement;
-      if (t.closest(SKIP)) return;
+      if (t.closest(SKIP) || directRowOwnsSwipe(t, e.clientX)) return;
       const slide = topSlide();
       if (slide) {
         if (!slide.contains(t)) return;
-        s = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, kind: 'back', node: slide, active: false, dx: 0, trail: [] };
+        const voiceChat = slide.matches('.m-full-voice') ? slide.querySelector<HTMLElement>(':scope > .m-voice-chat.m-slide:not(.out)') : null;
+        s = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, kind: 'back', node: voiceChat ?? slide, active: false, dx: 0, trail: [] };
         return;
       }
       const screen = t.closest<HTMLElement>('.m-stage > .m-under:not(.tabbar)');
@@ -199,7 +214,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
       const x = gesture.dx;
       if (gesture.kind === 'back') {
         // React mounts the tab underneath after onPeek; bind it once it exists.
-        if (!P.boxes.length) {
+        if (!gesture.node.matches('.m-voice-chat') && !P.boxes.length) {
           const mounted = boxesUnder();
           if (mounted.length) {
             P.boxes = mounted;
@@ -218,6 +233,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         // grey glass at opacity below 1 does not show.
         fade(P.cards, p);
         fade(P.body, p);
+        revealVoice(P.voiceItems, x);
       } else {
         const k = o.current.canTab(x < 0 ? 1 : -1) ? 0.12 : 0.05;
         gesture.node.style.transform = `translateX(${x * k}px)`;
@@ -250,32 +266,43 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           /* ignore */
         }
         if (s.kind === 'back') {
-          o.current.onPeek(true);
+          const voiceChat = s.node.matches('.m-voice-chat');
+          if (!voiceChat) o.current.onPeek(true);
+          else {
+            voiceBackground = document.createElement('div');
+            voiceBackground.className = 'm-voice-swipe-bg';
+            s.node.parentElement?.prepend(voiceBackground);
+          }
           el.dataset.swipe = 'back';
           s.node.dataset.swiping = '';
           // The screen's own frost blurs only during the gesture and its ending: a constant blur slowed theme changes.
           s.node.dataset.frost = '';
           // The attachment screen already frosts the chat up to its moving edge.
-          if (!s.node.matches('.m-full-info')) veilOn(s.node);
+          if (!voiceChat && !s.node.matches('.m-full-info')) veilOn(s.node);
           const head = s.node.querySelector<HTMLElement>(':scope > .m-head');
           const callHead = s.node.classList.contains('account-over-call')
             ? slideUnder()?.querySelector<HTMLElement>(':scope.with-direct-call > .m-head')
             : null;
+          const stageLeft = voiceChat ? el.getBoundingClientRect().left : 0;
+          const voiceItems = voiceChat && s.node.parentElement
+            ? [...s.node.parentElement.querySelectorAll<HTMLElement>(VOICE_REVEAL)].map((node) => ({ node, right: node.getBoundingClientRect().right - stageLeft }))
+            : [];
           s.parts = {
             w: el.clientWidth || 1,
             head,
             accountHeads: head && callHead ? [head, callHead] : [],
-            under: underEls(),
-            boxes: boxesUnder(),
-            cards: cardsUnder(),
-            body: bodyUnder(),
+            under: voiceChat ? [] : underEls(),
+            boxes: voiceChat ? [] : boxesUnder(),
+            cards: voiceChat ? [] : cardsUnder(),
+            body: voiceChat ? [] : bodyUnder(),
             panels: [],
+            voiceItems,
           };
           // The upper screen frosts what lies under it, so the cards show whole and blurred, as under the chat.
           wipe(s.parts.cards, Infinity);
         } else {
           el.dataset.swipe = 'tab';
-          s.parts = { w: el.clientWidth || 1, head: null, accountHeads: [], under: [], boxes: [], cards: [], body: [], panels: [...s.node.querySelectorAll<HTMLElement>(PANELS)] };
+          s.parts = { w: el.clientWidth || 1, head: null, accountHeads: [], under: [], boxes: [], cards: [], body: [], panels: [...s.node.querySelectorAll<HTMLElement>(PANELS)], voiceItems: [] };
         }
       }
       e.preventDefault();
@@ -316,12 +343,14 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
       const vEnd = recent.length > 1 ? (cur.dx - x0) / Math.max(1, e.timeStamp - t0) : 0;
       const n = cur.node;
       if (cur.kind === 'back') {
+        const voiceChat = n.matches('.m-voice-chat');
+        const voiceItems = cur.parts?.voiceItems ?? [];
         const head = n.querySelector<HTMLElement>(':scope > .m-head');
         const accountHeads = cur.parts?.accountHeads ?? [];
         // The screen is long open: dropping "animation: none" with the gesture must not replay its entry animation.
         n.dataset.settled = '';
         delete el.dataset.swipe;
-        delete n.dataset.swiping;
+        if (!voiceChat) delete n.dataset.swiping;
         const go = !cancelled && (cur.dx > w * 0.28 || (Math.max(v, vEnd) > 0.38 && cur.dx > 24));
         if (go) {
           // Slides further from where it was released (see @keyframes m-slide-out) at the finger's speed, without
@@ -334,9 +363,9 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           // jumped back for a frame.
           // The lower screen is almost visible: finish smoothly without its own "return" animation;
           // resetting opacity used to make everything under the screen flash.
-          const under = underEls();
-          const cards = cardsUnder();
-          const boxes = boxesUnder();
+          const under = voiceChat ? [] : underEls();
+          const cards = voiceChat ? [] : cardsUnder();
+          const boxes = voiceChat ? [] : boxesUnder();
           el.dataset.swiped = String(ms);
           setAccountHeaderProgress(accountHeads, 1);
           // Everything clears on the curve of the screen sliding out, otherwise the lower screen turns sharp before it leaves.
@@ -345,13 +374,14 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           // The frost covers the whole lower screen at once (the leaving screen hides the rest): a clip following the
           // screen lagged behind it on the iPhone and left a sharp band.
           veilSet(1, w, `opacity ${out}`);
-          const body = bodyUnder();
+          const body = voiceChat ? cur.parts!.body : bodyUnder();
           wipe(cards, Infinity, `clip-path ${out}, opacity ${out}`);
           fade(cards, 1);
           for (const b of body) b.style.setProperty('transition', `opacity ${out}`, 'important');
           fade(body, 1);
+          revealVoice(voiceItems, w, out);
           shift(boxes, 'none', `transform ${out}`);
-          n.querySelector<HTMLButtonElement>(':scope > .m-head .pill-btn')?.click();
+          (voiceChat ? n.parentElement : n)?.querySelector<HTMLButtonElement>(':scope > .m-head .pill-btn')?.click();
           swallow();
           window.setTimeout(() => {
             o.current.onPeek(false);
@@ -366,6 +396,8 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
             delete el.dataset.swiped;
             el.style.removeProperty('--out-t');
             setAccountHeaderProgress(accountHeads, null);
+            delete n.dataset.swiping;
+            wipe(voiceItems.map(({ node }) => node), null);
             if (n.isConnected) n.style.transform = '';
             if (head?.isConnected) head.style.transform = '';
           }, ms + 32);
@@ -379,17 +411,18 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           swallow();
           el.dataset.swipe = 'cancel';
           setAccountHeaderProgress(accountHeads, 0);
-          const under = underEls();
-          const cards = cardsUnder();
-          const boxes = boxesUnder();
+          const under = voiceChat ? [] : underEls();
+          const cards = voiceChat ? [] : cardsUnder();
+          const boxes = voiceChat ? [] : boxesUnder();
           fade(under, 0);
           veilSet(0, w, 'opacity .26s ease, clip-path .26s cubic-bezier(.2, .8, .2, 1)');
           // The cards are covered and blurred by now: a short fade does not show Safari's grey glass.
           for (const c of cards) c.style.setProperty('transition', 'opacity .26s ease', 'important');
           fade(cards, 0);
-          const body = bodyUnder();
+          const body = voiceChat ? cur.parts!.body : bodyUnder();
           for (const b of body) b.style.setProperty('transition', 'opacity .26s ease', 'important');
           fade(body, n.classList.contains('account-over-call') ? 0 : 1);
+          revealVoice(voiceItems, 0, '.26s cubic-bezier(.2, .8, .2, 1)');
           shift(boxes, 'translateX(-22%)', 'transform .26s cubic-bezier(.2, .8, .2, 1)');
           window.setTimeout(() => {
             fade(under, null);
@@ -401,6 +434,8 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
             veilOff();
             n.style.transition = '';
             n.style.transform = '';
+            delete n.dataset.swiping;
+            wipe(voiceItems.map(({ node }) => node), null);
             if (head) head.style.transition = head.style.transform = '';
             delete el.dataset.swipe;
             setAccountHeaderProgress(accountHeads, null);

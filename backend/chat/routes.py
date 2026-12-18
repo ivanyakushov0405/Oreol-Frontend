@@ -303,7 +303,7 @@ async def unread_counts(request: Request):
     return {"servers": out, "rooms": per_room}
 
 @router.get("/api/chat/{room}/history")
-async def chat_history(room: str, request: Request, before: int, limit: int = 100):
+async def chat_history(room: str, request: Request, before: int | None = None, limit: int = 100):
     row = current_user(request)
     if not row:
         return unauthorized()
@@ -314,7 +314,11 @@ async def chat_history(room: str, request: Request, before: int, limit: int = 10
         return JSONResponse({"error": "Нет доступа к этому чату"}, status_code=403)
     limit = max(1, min(limit, 200))
     msgs = get_history_v2(room, limit=limit + 1, user_id=row["id"], before=before)
-    return {"messages": msgs[-limit:], "more": len(msgs) > limit}
+    result = {"messages": msgs[-limit:], "more": len(msgs) > limit}
+    if before is None:
+        result["reads"] = get_reads(room)
+        result["floor"] = join_floor(row["id"], room)
+    return result
 
 
 CHAT_MEDIA_KINDS = {

@@ -3,9 +3,11 @@ import { useUser } from '../api';
 import { avatarGradient, initials, type Status } from '../model';
 
 function dotStyle(size: number): CSSProperties {
-  if (size === 72) return { width: 19.5, height: 19.5, borderWidth: 3, right: 0, bottom: 0 };
   const d = size <= 28 ? 8 : size <= 34 ? 10 : size <= 38 ? 11 : size <= 48 ? 13 : Math.round(size * 0.275);
-  return { width: d + 4, height: d + 4, borderWidth: 2, right: -2, bottom: -2 };
+  return {
+    '--avatar-dot-size': `${size === 72 ? 19.5 : d + 4}px`,
+    '--avatar-dot-offset': size === 72 ? '0px' : '-2px',
+  } as CSSProperties;
 }
 
 /** Avatar images already loaded (true) or broken (false); unknown ones show the letter until they load. */
@@ -46,6 +48,7 @@ export function Avatar({
   const url = useUser(name)?.avatar;
   // Until the picture loads, or if it fails, the generated letter on a gradient shows instead of an empty circle.
   const img = useLoaded(url) ? url : null;
+  const background = img ? `center / cover no-repeat url("${img}")` : avatarGradient(name);
   // The status dot pops only when the status changes, not on first show
   // (the class stays after the first change; the dot is re-keyed only on a new status, so re-renders do not replay it).
   const prevStatus = useRef(status);
@@ -56,17 +59,18 @@ export function Avatar({
   }
   return (
     <span
-      className={'avatar' + (speaking ? ' speaking' : '') + (img ? ' has-img' : '')}
+      className={'avatar' + (speaking ? ' speaking' : '') + (img ? ' has-img' : '') + (status ? ' status-cutout' : '')}
       style={{
         width: size,
         height: size,
-        background: img ? `center / cover no-repeat url("${img}")` : avatarGradient(name),
+        background: status ? undefined : background,
         fontSize: Math.round(size * 0.38),
+        ...(status ? dotStyle(size) : {}),
       }}
       aria-hidden="true"
     >
-      {!img && initials(name)}
-      {status && <i key={status} className={`status-dot status-${status}` + (statusChanged.current ? ' dot-pop' : '')} style={dotStyle(size)} />}
+      {status ? <span className="avatar-face" style={{ background }}>{!img && initials(name)}</span> : !img && initials(name)}
+      {status && <i key={status} className={`status-dot status-${status}` + (statusChanged.current ? ' dot-pop' : '')} />}
     </span>
   );
 }

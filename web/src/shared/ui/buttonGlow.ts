@@ -4,7 +4,7 @@ const BUTTONS = 'button, [role="button"], a.btn';
 const NO_GLOW =
   '[role="tab"], [role="tablist"], .tabbar, .ch-kind, .m-item, .nav-item, [role^="menuitem"], .member, .member-row, .channel, .link-btn, .btn-ghost, .sidebar, aside.members, .pm-shared-wrap, .mc-server';
 /** These surfaces keep the glow inside otherwise excluded panels. */
-const ALWAYS_GLOW = '.msg-menu, .direct-panel .direct-peer, .direct-friends-nav > .channel, .pm-direct .pm-actions > .mc-btn';
+const ALWAYS_GLOW = '.msg-menu, .direct-friends-nav > .channel, .pm-direct .pm-actions > .mc-btn';
 const SHARED_FILL = '.server-invite-button-group > button';
 const PRIMARY = '.btn-primary, .mc-btn.primary, .send-btn, .btn-hold';
 /** Pictures inside a button (a theme preview) stay clear: the glow is cut out over them. */
@@ -63,13 +63,14 @@ export function initButtonGlow() {
       py = e.clientY;
       const b = (e.target as Element | null)?.closest?.<HTMLElement>(BUTTONS);
       if (!b || (b as HTMLButtonElement).disabled) return hide();
+      if (b.closest('.room-chat-preview, .direct-panel .direct-peer')) return hide();
       const always = !!b.closest(ALWAYS_GLOW);
       if (!always && b.closest(NO_GLOW)) return hide();
       if (b !== cur) {
         if (!always && !b.matches(SHARED_FILL) && bare(b)) return hide();
         cur = b;
         glow.style.borderRadius = getComputedStyle(b).borderRadius;
-        glow.classList.toggle('chat-row', b.matches('.direct-panel .direct-peer, .direct-friends-nav > .channel'));
+        glow.classList.toggle('chat-row', b.matches('.direct-friends-nav > .channel'));
         glow.classList.toggle('primary', b.matches(PRIMARY));
         glow.classList.toggle('strong', b.matches('.btn-danger-solid, .ctrl.leave'));
         syncTint(b);

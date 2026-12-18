@@ -360,7 +360,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
           name={card.name}
           me={card.name === app.name}
           at={{ x: card.x, y: card.y }}
-          status={app.statusOf(card.name)}
+          status={cardMember?.status ?? app.statusOf(card.name)}
           serverName={app.server.name}
           serverOwner={cardMember?.serverOwner}
           since={cardMember?.joinedAt ? new Date(cardMember.joinedAt) : new Date()}

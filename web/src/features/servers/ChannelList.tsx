@@ -4,6 +4,7 @@ import { Icon } from '../../shared/icons';
 import type { Category, Channel, Server } from '../../shared/model';
 import { justArrived, roomUnread, UnreadBadge } from '../chat/unread';
 import { VoiceUserRow } from '../voice/VoiceUserRow';
+import { Elapsed } from '../voice/VoiceStatus';
 import { usePeerAnim } from '../voice/peerAnim';
 import { t } from '../../shared/i18n';
 import { useMuted } from '../notifications/mute';
@@ -36,6 +37,7 @@ const channelPointer = {
 
 function VoiceChannelRow({ app, c, active, badge, onOpen, onUser, menuProps }: { app: AppState; c: Channel; active: boolean; badge: Badge; onOpen: (c: Channel) => void; onUser?: OnUser; menuProps: React.ButtonHTMLAttributes<HTMLButtonElement> }) {
   const users = app.usersIn(c.room);
+  const startedAt = app.voiceStartedAt(c.room);
   const mine = app.voice.state !== 'idle' && app.voice.channel === c.room;
   // Animate only when someone else joins or leaves; on our own join/leave the list switches source and must not jump.
   const rows = usePeerAnim(users, (p) => p.identity, `${c.room}:${app.voiceSourceOf(c.room)}`, 1500);
@@ -46,6 +48,7 @@ function VoiceChannelRow({ app, c, active, badge, onOpen, onUser, menuProps }: {
         <Icon name="voice" size={18} />
         <span className="name">{c.name}</span>
         {badge(c)}
+        {startedAt !== null && <span className="ch-voice-time"><Elapsed from={startedAt} /></span>}
       </button>
       {rows.length > 0 && (
         <div className="voice-users">

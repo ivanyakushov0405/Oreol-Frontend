@@ -34,7 +34,11 @@ const MSG_OUT_MS = 450;
 
 const NONE: ChatMessage[] = [];
 const NO_READS: Record<string, number> = {};
-const chatCache = new Map<string, { messages: ChatMessage[]; pinned: ChatMessage[]; reads: Record<string, number>; more: boolean }>();
+const chatCache = new Map<string, { messages: ChatMessage[]; pinned: ChatMessage[]; reads: Record<string, number>; more: boolean; myRead: number }>();
+
+export function cachedChatHistory(user: string, room: string) {
+  return chatCache.get(JSON.stringify([user, room]));
+}
 
 export function forgetDirectHistory(user: string, room: string) {
   chatCache.delete(JSON.stringify([user, room]));
@@ -294,8 +298,8 @@ export function useChat(room: string | null, user: string) {
   }, [room, user, cacheKey]);
 
   useEffect(() => {
-    if (room && loaded === room) chatCache.set(cacheKey, { messages: messages.filter((m) => !m.leaving), pinned, reads, more: hasMore });
-  }, [room, cacheKey, loaded, messages, pinned, reads, hasMore]);
+    if (room && loaded === room) chatCache.set(cacheKey, { messages: messages.filter((m) => !m.leaving), pinned, reads, more: hasMore, myRead: Math.max(reads[user] ?? 0, floor, sentRead) });
+  }, [room, cacheKey, loaded, messages, pinned, reads, hasMore, user, floor, sentRead]);
 
   useEffect(() => {
     const id = window.setInterval(() => {

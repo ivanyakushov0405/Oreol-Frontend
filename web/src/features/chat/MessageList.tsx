@@ -99,7 +99,7 @@ export interface MessageActions {
 }
 
 // lang is passed only so the memoized list re-renders on a language switch
-type ListProps = { direct?: boolean; messages: ChatMessage[]; me: string; empty: ReactNode; room?: string; lang?: string; sent?: { room: string }; onResult?: (id: ChatMessage['id']) => void; searchQuery?: string } & MessageActions;
+type ListProps = { direct?: boolean; preview?: boolean; messages: ChatMessage[]; me: string; empty: ReactNode; room?: string; lang?: string; sent?: { room: string }; onResult?: (id: ChatMessage['id']) => void; searchQuery?: string } & MessageActions;
 
 /**
  * Messages rendered at once and added per step when scrolled to the top. The rest of loaded history stays
@@ -221,6 +221,7 @@ function MessageListImpl({
   messages: all,
   room = '',
   direct,
+  preview,
   me,
   empty,
   onMenu,
@@ -386,6 +387,7 @@ function MessageListImpl({
   /** Remembers where the room is left, a moment after scrolling stops. */
   const spotTimer = useRef(0);
   const saveSpot = () => {
+    if (preview || !room) return;
     window.clearTimeout(spotTimer.current);
     spotTimer.current = window.setTimeout(() => {
       const el = ref.current;
@@ -462,6 +464,7 @@ function MessageListImpl({
     }
   };
   const sizeHead = (el: HTMLElement) => {
+    if (preview) return;
     const t = head.current;
     if (!t) return;
     const cur = t.offsetHeight;
@@ -510,7 +513,7 @@ function MessageListImpl({
   // With a read mark, the button counts every unread message below, also the ones there when the chat was opened.
   const unreadBelow = useMemo(() => (myRead === undefined ? 0 : unreadCount(all, myRead, me)), [all, myRead, me]);
   // Shown until the last unread message has crossed the top of the input, also close to the end.
-  const unread = myRead === undefined ? fresh : unreadBelow;
+  const unread = preview && !away ? 0 : myRead === undefined ? fresh : unreadBelow;
   const [dock, setDock] = useState<HTMLElement | null>(null);
   const lastSeen = useRef<number>(0);
   useEffect(() => setDock(ref.current?.parentElement ?? null), []);
@@ -756,8 +759,8 @@ function MessageListImpl({
   }, [messages, !!cur, sent, room, ready]); // eslint-disable-line react-hooks/exhaustive-deps
   // Keep a server page ahead of the rendered window, even before the first scroll.
   useEffect(() => {
-    if (ready && more && hidden <= STEP * 2 && !loadingOlder && !olderError) onOlder?.();
-  }, [ready, more, hidden, loadingOlder, olderError, onOlder]);
+    if (!preview && ready && more && hidden <= STEP * 2 && !loadingOlder && !olderError) onOlder?.();
+  }, [preview, ready, more, hidden, loadingOlder, olderError, onOlder]);
 
   useEffect(() => {
     const el = ref.current;
@@ -1300,7 +1303,9 @@ function MessageListImpl({
           if (all.length - hidden > WINDOW + STEP) trimLater();
         }
         // Near the top: reveal what is already loaded first, and ask the server early while memory still has a buffer.
-        if (el.scrollTop < el.clientHeight * 2.5) reveal();
+        if (el.scrollTop < el.clientHeight * 2.5) {
+          if (!reveal() && preview && more && !loadingOlder && !olderError) onOlder?.();
+        }
         else if (below > 0 && gap < el.clientHeight * 1.5) revealDown();
         if (prevTop.current) prevTop.current.h = el.scrollHeight;
         cancelPress();
@@ -1312,7 +1317,7 @@ function MessageListImpl({
       <div className="chat-head-room" ref={head} aria-hidden />
       {!hidden && (loadingOlder || olderError) && messages.length > 0 && (
         <div className="chat-older" aria-live="polite">
-          {olderError ? <button type="button" className="btn-chip" onClick={onOlder}>{t('Повторить')}</button> : <MessageSkeletons direct={direct} />}
+          {olderError ? <button type="button" className="btn-chip" onClick={onOlder}>{t('Повторить')}</button> : preview ? <i className="conn-spin" /> : <MessageSkeletons direct={direct} />}
           {loadingOlder && <span className="sr-only" role="status">{t('Загружаем более старые сообщения')}</span>}
         </div>
       )}

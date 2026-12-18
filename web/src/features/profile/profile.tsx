@@ -1,4 +1,5 @@
 import { useDirectChats } from '../chat/DirectChats';
+import { directCallActivity } from '../voice/useDirectCall';
 import { presenceLine } from '../account/status';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -106,11 +107,13 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor,
   const profile = useUser(name);
   const me = name === app.name;
   const display = profile?.displayName || name;
-  const status = app.statusOf(name);
+  const { open: openDirect, startCall, call, callRooms } = useDirectChats();
+  const callActivity = direct ? directCallActivity(Object.values(callRooms).find((item) => item.peer === name)) : null;
+  const globalStatus = app.statusOf(name);
   const voiceAt = app.voiceWhere(name);
-  const activity = voiceAt ? t('В голосовом · {0}', { 0: voiceAt.name }) : presenceLine(status, app.lastSeenOf(name));
+  const status = (callActivity || !direct && voiceAt) && globalStatus === 'offline' ? 'online' : globalStatus;
+  const activity = callActivity ?? (voiceAt ? t('В голосовом · {0}', { 0: voiceAt.name }) : presenceLine(status, app.lastSeenOf(name) ?? profile?.lastSeen));
   const created = fmt(profile?.createdAt);
-  const { open: openDirect, startCall, call } = useDirectChats();
   const shared = useSharedServers(app.servers, name);
   const [sharedOpen, setSharedOpen] = useState(false);
   const sheet = sheetSince !== undefined;

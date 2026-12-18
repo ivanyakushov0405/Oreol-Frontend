@@ -77,8 +77,7 @@ def public_user(row) -> dict:
         "avatar": upload_url("avatars", row["avatar"]),
         "banner": upload_url("banners", row["banner"]),
         "createdAt": to_iso(row["created_at"]),
-        # invisible users keep their last visit hidden as well
-        "lastSeen": to_iso(row["last_seen"]) if row["status"] != "offline" else None,
+        "lastSeen": to_iso(row["last_seen"]),
     }
 
 

@@ -31,7 +31,7 @@ from backend.core.http import json_body
 from backend.chat.messages import delete_room_data
 from backend.chat.presence import hub
 from backend.accounts.profile_images import delete_image, remove_upload, save_image
-from backend.core.text import MAX_NAME_LEN, clean_text
+from backend.core.text import MAX_NAME_LEN, clean_text, to_iso
 
 router = APIRouter()
 
@@ -363,8 +363,13 @@ async def status_update(request: Request):
     if status not in STATUSES:
         return JSONResponse({"error": "Неизвестный статус"}, status_code=400)
     conn = db()
-    conn.execute("UPDATE users SET status = ? WHERE id = ?", (status, row["id"]))
+    conn.execute(
+        "UPDATE users SET last_seen = CASE WHEN status != 'offline' AND ? = 'offline' "
+        "THEN CURRENT_TIMESTAMP ELSE last_seen END, status = ? WHERE id = ?",
+        (status, status, row["id"]),
+    )
+    last_seen = conn.execute("SELECT last_seen FROM users WHERE id = ?", (row["id"],)).fetchone()["last_seen"]
     conn.commit()
     conn.close()
     await hub.broadcast_presence()
-    return {"status": status}
+    return {"status": status, "lastSeen": to_iso(last_seen)}

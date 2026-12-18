@@ -9,6 +9,10 @@ type Call = {
 };
 export type CallEvent = (Omit<Call, 'startedAt'> & { elapsedMs?: number }) | { state: 'error' | 'ended'; id?: string; room?: string; reason?: string };
 
+export function directCallActivity(call?: Call) {
+  return call?.state === 'incoming' ? t('Звонит') : call?.peerJoined ? t('Участвует в звонке') : null;
+}
+
 const RESUME_CALL = 'oreol.direct.activeCall';
 const joined = (call?: Call) => call?.state === 'active' || call?.state === 'outgoing';
 

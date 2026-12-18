@@ -2,7 +2,7 @@ import { ActivityDots, TypingLine } from './TypingLine';
 import { VoiceStage } from '../voice/VoiceStage';
 import { Elapsed } from '../voice/VoiceStatus';
 import type { RosterEntry } from '../voice/useVoice';
-import { savedDirectCall, useDirectCall, type CallEvent } from '../voice/useDirectCall';
+import { directCallActivity, savedDirectCall, useDirectCall, type CallEvent } from '../voice/useDirectCall';
 import { voiceNow } from '../voice/voiceNow';
 import { ChatHeaderActions, ChatNotificationsAction } from './ChatHeaderActions';
 import { ChatInfo } from './ChatInfo';
@@ -21,9 +21,10 @@ import { ChatBody, ChatModal } from './ChatBody';
 import { DIRECT_CHAT_CHANGED, NEW_MESSAGE, TYPING_TTL, VOICE_LOCAL, forgetDirectHistory, useChat, type NewMessage } from './useChat';
 import { presenceLine } from '../account/status';
 import { DisplayName, ProfileNames } from '../members/Nick';
-import { RoomListMenu, useRoomMenu } from './RoomListMenu';
+import { markRoomRead, RoomListMenu, useRoomMenu } from './RoomListMenu';
+import { useDirectRowSwipe } from './directRowSwipe';
 import { UnreadBadge } from './unread';
-import { useMutedRooms } from '../notifications/mute';
+import { setMuted, useMutedRooms } from '../notifications/mute';
 
 type DirectChat = { room: string; user: PublicUser; unread?: number; pinned?: boolean; timestamp?: string; preview?: string; lastMessageId?: number | string; author?: string | null; read?: boolean };
 const chatTime = dateFormat({ hour: '2-digit', minute: '2-digit' });
@@ -348,7 +349,9 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
   const { chats, callRooms, typingByRoom, select, selected, friendsOpen, addFriend, open, error, refresh, loading } = useDirectChats();
   const [choosing, setChoosing] = useState<'friend' | 'chat' | 'new'>();
   const [query, setQuery] = useState('');
-  const { menu, setMenu, bindings } = useRoomMenu();
+  const { menu, setMenu, bindings } = useRoomMenu(mobile);
+  const listRef = useRef<HTMLDivElement>(null);
+  useDirectRowSwipe(listRef, !!mobile);
   const muted = useMutedRooms();
   const filter = query.trim().toLocaleLowerCase().replace(/^@/, '');
   const matches = (user: PublicUser) => [user.username, user.displayName].some((name) => name.toLocaleLowerCase().includes(filter));
@@ -374,7 +377,7 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
         <button className="btn btn-secondary" onClick={refresh}>{t('Повторить')}</button>
       </div>}
       {!error && !loading && chats.length === 0 && <div className="empty-state">{t('Личных сообщений пока нет')}</div>}
-      <div className="direct-list">
+      <div className="direct-list" ref={listRef}>
         {!error && loading && <DirectListSkeleton />}
         {visible.map(({ room, user, unread, pinned, preview, timestamp, author, read }) => {
           const date = timestamp ? new Date(timestamp) : null;
@@ -383,13 +386,15 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
           const summary = outgoing ? t('Вы: {0}', { 0: text }) : text;
           const call = callRooms[room];
           const caller = call?.state === 'incoming';
-          const callStatus = caller ? t('Звонит') : call?.peerJoined ? t('Участвует в звонке') : null;
+          const callStatus = directCallActivity(call);
           const typing = typingByRoom[room] === user.username;
           const receipt = read ? t('Прочитано') : t('Отправлено');
-          return <button key={room} type="button" className={'direct-peer' + (callStatus && !typing ? ' with-call-status' : '')}
+          const globalStatus = app.statusOf(user.username);
+          const status = callStatus && globalStatus === 'offline' ? 'online' : globalStatus;
+          const row = <button key={room} type="button" className={'direct-peer' + (callStatus && !typing ? ' with-call-status' : '')}
             aria-pressed={room === selected?.room} onClick={() => (onSelectRoom ?? select)(room)}
             {...bindings({ room, pinned })}>
-            <Avatar name={user.username} size={48} status={app.statusOf(user.username)} />
+            <Avatar name={user.username} size={48} status={status === 'offline' ? undefined : status} />
             <span className="direct-peer-info">
               <span className="direct-peer-name"><b>{user.displayName}</b>{muted.has(room) && <Icon name="bell-off" size={18} />}</span>
               <span className="direct-peer-preview" title={typing ? undefined : callStatus ?? summary}>
@@ -413,10 +418,29 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
               </span>
             </span>
           </button>;
+          if (!mobile) return row;
+          const quiet = muted.has(room);
+          return <div key={room} className="direct-swipe-row">
+            <div className="direct-swipe-actions">
+              <button type="button" className="direct-swipe-action read" title={t('Пометить как прочитанные')} aria-label={t('Пометить как прочитанные')}
+                onClick={() => void markRoomRead(room).catch((err: Error) => app.notify(err.message, 'error'))}>
+                <Icon name="check-double" size={21} /><span>{t('Прочитать')}</span>
+              </button>
+              <button type="button" className="direct-swipe-action mute" title={quiet ? t('Включить уведомления') : t('Заглушить')}
+                aria-label={quiet ? t('Включить уведомления') : t('Заглушить')} onClick={() => setMuted(room, !quiet)}>
+                <Icon name={quiet ? 'bell' : 'bell-off'} size={21} /><span>{quiet ? t('Включить') : t('Заглушить')}</span>
+              </button>
+              <button type="button" className="direct-swipe-action delete" onClick={() => setMenu({ room, x: 0, y: 0, deleteOnly: true })}>
+                <Icon name="trash" size={21} /><span>{t('Удалить')}</span>
+              </button>
+            </div>
+            {row}
+          </div>;
         })}
       </div>
     </section>
-    {menu && <RoomListMenu target={menu} close={() => setMenu(undefined)} removed={() => { if (selected?.room === menu.room) select(undefined); }} onError={(message) => app.notify(message, 'error')} />}
+    {menu && <RoomListMenu target={menu} close={() => setMenu(undefined)} removed={() => { if (selected?.room === menu.room) select(undefined); }} onError={(message) => app.notify(message, 'error')}
+      preview={{ user: app.name, glass: app.glassChat, open: () => (onSelectRoom ?? select)(menu.room) }} />}
     {choosing && <ChatModal title={choosing === 'new' ? t('Новый личный чат') : choosing === 'chat' ? t('Найти пользователя') : t('Добавить в друзья')} onClose={() => setChoosing(undefined)} closeButton={false}>
       <div className="direct-compose-steps">
       {choosing !== 'friend' && <div className="chat-modal-actions direct-compose-form direct-compose-options" data-leaving={choosing === 'chat' || undefined}
@@ -677,12 +701,15 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
   const peer = user.username;
   const title = user.displayName;
   const channel = { id: room, room, name: title, kind: 'text' } as const;
-  const status = app.statusOf(peer);
-  const voice = app.voiceWhere(peer);
-  const activity = voice ? t('В голосовом · {0}', { 0: voice.name })
-    : presenceLine(status, app.lastSeenOf(peer) || user.lastSeen);
-  const presence = <span className="mc-activity"><i className={`status-${status}`} aria-hidden="true" />{activity}</span>;
   const { callRooms, respond, setVisibleRoom, typingByRoom, startCall, endCall } = useDirectChats();
+  const call = callRooms[room];
+  const callActivity = directCallActivity(call);
+  const globalStatus = app.statusOf(peer);
+  const status = callActivity && globalStatus === 'offline' ? 'online' : globalStatus;
+  const voice = app.voiceWhere(peer);
+  const activity = callActivity ?? (voice ? t('В голосовом · {0}', { 0: voice.name })
+    : presenceLine(status, app.lastSeenOf(peer) || user.lastSeen));
+  const presence = <span className="mc-activity"><i className={`status-${status}`} aria-hidden="true" />{activity}</span>;
   useLayoutEffect(() => {
     if (covered) return;
     setVisibleRoom(room);
@@ -690,7 +717,6 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
   }, [covered, room, setVisibleRoom]);
   const typing = chat.typingUsers.includes(peer) || typingByRoom[room] === peer;
   const statusLine = <TypingLine users={typing ? [peer] : []} anonymous fallback={presence} />;
-  const call = callRooms[room];
   const previewCallId = call?.state === 'incoming' || call?.state === 'available' ? call.id : undefined;
   const [roster, setRoster] = useState<{ id: string; peer?: RosterEntry }>();
   useEffect(() => {

@@ -113,6 +113,15 @@ const micOptions = () => {
 const LS_VOICE = 'oreol.voice';
 const LS_MIC_OFF = 'oreol.micOff';
 const LS_DEAFENED = 'oreol.deafened';
+const VOICE_STARTED_ATTRIBUTE = 'voiceStartedAt';
+let voiceClockOffset: number | undefined;
+
+function clockOffsetOf(serverTime: unknown, sentAt: number) {
+  if (voiceClockOffset === undefined && typeof serverTime === 'number' && Number.isFinite(serverTime)) {
+    voiceClockOffset = Math.round((sentAt + Date.now()) / 2 - serverTime);
+  }
+  return voiceClockOffset ?? 0;
+}
 /** channel: the voice channel's room (older saves have only the server: its first voice channel). */
 type SavedVoice = { server: string; channel?: string; startedAt: number; seen?: number };
 /** Rejoin voice only after a reload or a short drop: closing the tab and coming back later does not rejoin. */
@@ -384,6 +393,7 @@ export function useVoice(user: string) {
     micStartingRef.current = false;
     setReconnecting(false);
     setPeers([]);
+    setStartedAt(null);
     if (serverId.startsWith('call-')) saveVoice(null);
     setWhere(serverId, channelRoom);
     setError(null);
@@ -396,10 +406,11 @@ export function useVoice(user: string) {
       connectingRequest.current = request;
       let retryable = true;
       try {
+        const tokenSentAt = Date.now();
         const response = fetch('/api/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ server: serverId, channel: channelRoom, device: IS_MOBILE_DEVICE ? 'mobile' : 'desktop' }),
+          body: JSON.stringify({ server: serverId, channel: channelRoom, device: IS_MOBILE_DEVICE ? 'mobile' : 'desktop', resume: resumeFrom != null }),
           signal: request.signal,
         }).then(async (res) => {
           const data = await res.json();
@@ -410,6 +421,7 @@ export function useVoice(user: string) {
           return data;
         });
         const data = await voiceStep(response, request.signal, 8000);
+        const clockOffset = clockOffsetOf(data.serverTime, tokenSentAt);
 
         if (joinAttempt.current !== attempt) return;
         const room = new Room({
@@ -439,6 +451,38 @@ export function useVoice(user: string) {
         });
         roomRef.current = room;
         let established = false;
+        let sessionStart: number | null = null;
+        let publishingStart = false;
+        const syncVoiceStart = () => {
+          if (!established || roomRef.current !== room || serverId.startsWith('call-')) return null;
+          // Carry the earliest start on every present participant so it survives the first person leaving.
+          const resumeStart = resumeFrom != null && Number.isFinite(resumeFrom) && !room.remoteParticipants.size
+            ? Math.round(resumeFrom - clockOffset) : Infinity;
+          let start = sessionStart ?? resumeStart;
+          for (const participant of [room.localParticipant, ...room.remoteParticipants.values()]) {
+            const joined = participant.joinedAt?.getTime();
+            const shared = Number(participant.attributes[VOICE_STARTED_ATTRIBUTE]);
+            if (joined && Number.isFinite(joined)) start = Math.min(start, joined);
+            if (Number.isSafeInteger(shared) && shared > 0) start = Math.min(start, shared);
+          }
+          if (!Number.isFinite(start)) start = Date.now() - clockOffset;
+          if (start !== sessionStart) {
+            sessionStart = start;
+            setStartedAt(start + clockOffset);
+          }
+          const value = String(start);
+          if (!publishingStart && room.localParticipant.attributes[VOICE_STARTED_ATTRIBUTE] !== value) {
+            publishingStart = true;
+            void room.localParticipant.setAttributes({ [VOICE_STARTED_ATTRIBUTE]: value }).then(() => {
+              publishingStart = false;
+              if (sessionStart !== start) syncVoiceStart();
+            }, () => { publishingStart = false; });
+          }
+          return start + clockOffset;
+        };
+        room.on(RoomEvent.ParticipantConnected, syncVoiceStart);
+        room.on(RoomEvent.ParticipantDisconnected, syncVoiceStart);
+        room.on(RoomEvent.ParticipantAttributesChanged, syncVoiceStart);
         const events = [
           RoomEvent.ParticipantConnected,
           RoomEvent.ParticipantDisconnected,
@@ -532,6 +576,7 @@ export function useVoice(user: string) {
           if (IS_MOBILE_DEVICE) startPlayback(room);
           setQuality('good');
           setReconnecting(false);
+          syncVoiceStart();
           refresh();
         });
         room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
@@ -601,7 +646,7 @@ export function useVoice(user: string) {
           window.addEventListener('pointerdown', unlock, { signal: input.signal });
           window.addEventListener('keydown', unlock, { signal: input.signal });
         }
-        const started = resumeFrom ?? Date.now();
+        const started = serverId.startsWith('call-') ? resumeFrom ?? Date.now() : syncVoiceStart() ?? Date.now();
         setState('connected');
         setStartedAt(started);
         if (!serverId.startsWith('call-')) saveVoice({ server: serverId, channel: channelRoom, startedAt: started });
@@ -951,7 +996,7 @@ export function useVoice(user: string) {
 
 export type VoiceApi = ReturnType<typeof useVoice>;
 
-export type RosterEntry = { identity: string; isMuted: boolean; deafened?: boolean; camera?: boolean; screen?: boolean; mobile?: boolean };
+export type RosterEntry = { identity: string; isMuted: boolean; deafened?: boolean; camera?: boolean; screen?: boolean; mobile?: boolean; startedAt?: number | null };
 /** Who is in each voice channel of a server, by the channel's room. */
 export type Roster = Record<string, RosterEntry[]>;
 const NO_ROSTER: Roster = {};
@@ -961,11 +1006,16 @@ const sameRoster = (a: Roster | undefined, b: Roster) => !!a && JSON.stringify(a
 
 async function fetchRoster(server: string): Promise<Roster> {
   const request = new AbortController();
+  const sentAt = Date.now();
   try {
     const response = fetch(`/api/voice/participants?server=${encodeURIComponent(server)}`, { signal: request.signal })
       .then(async (r) => {
         if (!r.ok) throw new Error(`Voice roster request failed: ${r.status}`);
-        return (await r.json()).rooms as Roster | undefined;
+        const data = await r.json() as { rooms?: Roster; serverTime?: number };
+        const offset = clockOffsetOf(data.serverTime, sentAt);
+        return Object.fromEntries(Object.entries(data.rooms ?? {}).map(([room, peers]) => [room,
+          peers.map((peer) => peer.startedAt ? { ...peer, startedAt: peer.startedAt + offset } : peer),
+        ]));
       });
     const rooms = await voiceStep(response, request.signal, 8000) ?? NO_ROSTER;
     if (!sameRoster(rosterCache.get(server), rooms)) rosterCache.set(server, rooms);
@@ -981,11 +1031,11 @@ export function useVoiceRoster(server: string): Roster {
   useEffect(() => {
     if (!server) return;
     let alive = true;
-    const load = async () => {
+    const load = async (force = false) => {
       try {
         const rooms = await fetchRoster(server);
         // Same roster, same object: otherwise the whole app re-rendered on every poll.
-        if (alive) setList((prev) => (prev && prev.server === server && sameRoster(prev.rooms, rooms) ? prev : { server, rooms }));
+        if (alive) setList((prev) => (!force && prev && prev.server === server && sameRoster(prev.rooms, rooms) ? prev : { server, rooms }));
       } catch {
         /* backend unavailable */
       }
@@ -994,9 +1044,9 @@ export function useVoiceRoster(server: string): Roster {
     // Someone else joined or left: refetch now and once more a bit later (LiveKit removes leavers with a delay).
     let again = 0;
     const onVoice = () => {
-      void load();
+      void load(true);
       window.clearTimeout(again);
-      again = window.setTimeout(() => void load(), 900);
+      again = window.setTimeout(() => void load(true), 900);
     };
     window.addEventListener(VOICE_CHANGED, onVoice);
     window.addEventListener(VOICE_LOCAL, onVoice);

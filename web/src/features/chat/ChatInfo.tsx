@@ -67,6 +67,27 @@ function when(iso: string | null) {
   return (d.getFullYear() === new Date().getFullYear() ? dayFmt : yearFmt).format(d);
 }
 
+const groupDayFmt = dateFormat({ day: 'numeric', month: 'long' });
+const groupYearFmt = dateFormat({ day: 'numeric', month: 'long', year: 'numeric' });
+
+function groupByDay(items: MediaItem[]) {
+  const groups = new Map<number, { item: MediaItem; index: number }[]>();
+  items.forEach((item, index) => {
+    const date = item.ts ? new Date(item.ts) : null;
+    const day = date && Number.isFinite(date.getTime()) ? date.setHours(0, 0, 0, 0) : -Infinity;
+    const group = groups.get(day);
+    if (group) group.push({ item, index });
+    else groups.set(day, [{ item, index }]);
+  });
+  return [...groups].sort(([a], [b]) => b - a).map(([day, entries]) => {
+    const date = new Date(day);
+    const label = Number.isFinite(day)
+      ? (date.getFullYear() === new Date().getFullYear() ? groupDayFmt : groupYearFmt).format(date)
+      : t('Дата неизвестна');
+    return { day, label, entries };
+  });
+}
+
 /** Cursor-paged list. `base` already has its query string; changing it starts over. */
 function usePaged<T>(base: string | null, field: 'items' | 'messages', cacheKey?: string) {
   const key = cacheKey ?? base;
@@ -455,6 +476,7 @@ export function ChatInfo({
     { icon: 'more', label: t('Ещё'), on: more, run: () => setMore((m) => !m) },
   ];
   const items = media.items;
+  const groups = useMemo(() => groupByDay(items), [items]);
   const visual = tab === 'photo' || tab === 'video' || tab === 'gif';
   const openAttachmentMenu = (msg: number, x: number, y: number) => {
     setMore(false);
@@ -492,58 +514,63 @@ export function ChatInfo({
         onDragStart={(e) => e.preventDefault()}
       >
           <div key={tab} className={'ci-pane' + (full && dir ? ' from-' + dir : '')}>
-            {visual && (
-              <div className="ci-grid">
-                {items.map((a, i) => (
-                  <div key={a.id} className="ci-media-card" onContextMenu={(e) => attachmentContext(e, a.msg)}>
-                  <button type="button" className="ci-tile" onClick={() => setViewer(i)} aria-label={TABS.find((item) => item.id === tab)?.label} title={when(a.ts)}>
-                    {a.video ? (
-                      <>
-                        <LoadingMedia kind="video" key={a.url} src={a.url + '#t=0.1'} preload="metadata" muted playsInline tabIndex={-1} />
-                        <span className="ci-play">
-                          <Icon name="play" size={16} />
-                        </span>
-                      </>
-                    ) : (
-                      <LoadingMedia kind="image" src={galleryImageSource(a.url, a.thumb)} placeholderColor={a.color} alt="" loading="lazy" decoding="async" draggable={false} />
-                    )}
-                  </button>
+            {groups.map(({ day, label, entries }) => (
+              <section className="ci-day" key={day}>
+                <h3 className="ci-day-title">{label}</h3>
+                {visual && (
+                  <div className="ci-grid">
+                    {entries.map(({ item: a, index: i }) => (
+                      <div key={a.id} className="ci-media-card" onContextMenu={(e) => attachmentContext(e, a.msg)}>
+                      <button type="button" className="ci-tile" onClick={() => setViewer(i)} aria-label={TABS.find((item) => item.id === tab)?.label} title={when(a.ts)}>
+                        {a.video ? (
+                          <>
+                            <LoadingMedia kind="video" key={a.url} src={a.url + '#t=0.1'} preload="metadata" muted playsInline tabIndex={-1} />
+                            <span className="ci-play">
+                              <Icon name="play" size={16} />
+                            </span>
+                          </>
+                        ) : (
+                          <LoadingMedia kind="image" src={galleryImageSource(a.url, a.thumb)} placeholderColor={a.color} alt="" loading="lazy" decoding="async" draggable={false} />
+                        )}
+                      </button>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-            {tab === 'file' &&
-              items.map((f) => (
-                <div key={f.id} className="ci-row" onContextMenu={(e) => attachmentContext(e, f.msg)}>
-                  <a className="ci-row-main" href={f.url} download={f.name || true}>
-                    <span className="mf-icon">
-                      <Icon name="file" size={20} />
-                    </span>
-                    <span className="ci-row-text">
-                      <span className="ci-row-name">{f.name || 'file'}</span>
-                      <span className="ci-row-sub">
-                        {fileSize(f.size)} · <DisplayName name={f.user} /> · {when(f.ts)}
-                      </span>
-                    </span>
-                  </a>
-                  {attachmentActions(f.msg)}
-                </div>
-              ))}
-            {(tab === 'link' || tab === 'invite') &&
-              (items as unknown as LinkItem[]).map((l, i) => (
-                <div key={l.msg + ':' + i} className="ci-row" onContextMenu={(e) => attachmentContext(e, l.msg)}>
-                  <a className="ci-row-main" href={l.url} target="_blank" rel="noopener noreferrer nofollow" onClick={(e) => openInviteLink(e, invitePreviewPath(l.url))}>
-                    <span className="mf-icon">
-                      <Icon name="link" size={20} />
-                    </span>
-                    <span className="ci-row-text">
-                      <span className="ci-row-name">{hostOf(l.url)}</span>
-                      <span className="ci-row-sub ci-url">{l.url}</span>
-                    </span>
-                  </a>
-                  {attachmentActions(l.msg)}
-                </div>
-              ))}
+                )}
+                {tab === 'file' &&
+                  entries.map(({ item: f }) => (
+                    <div key={f.id} className="ci-row" onContextMenu={(e) => attachmentContext(e, f.msg)}>
+                      <a className="ci-row-main" href={f.url} download={f.name || true}>
+                        <span className="mf-icon">
+                          <Icon name="file" size={20} />
+                        </span>
+                        <span className="ci-row-text">
+                          <span className="ci-row-name">{f.name || 'file'}</span>
+                          <span className="ci-row-sub">
+                            {fileSize(f.size)} · <DisplayName name={f.user} /> · {when(f.ts)}
+                          </span>
+                        </span>
+                      </a>
+                      {attachmentActions(f.msg)}
+                    </div>
+                  ))}
+                {(tab === 'link' || tab === 'invite') &&
+                  entries.map(({ item: l, index: i }) => (
+                    <div key={l.msg + ':' + i} className="ci-row" onContextMenu={(e) => attachmentContext(e, l.msg)}>
+                      <a className="ci-row-main" href={l.url} target="_blank" rel="noopener noreferrer nofollow" onClick={(e) => openInviteLink(e, invitePreviewPath(l.url))}>
+                        <span className="mf-icon">
+                          <Icon name="link" size={20} />
+                        </span>
+                        <span className="ci-row-text">
+                          <span className="ci-row-name">{hostOf(l.url)}</span>
+                          <span className="ci-row-sub ci-url">{l.url}</span>
+                        </span>
+                      </a>
+                      {attachmentActions(l.msg)}
+                    </div>
+                  ))}
+              </section>
+            ))}
             <Status page={media} empty={t('Здесь пока пусто')} />
           </div>
         {list.next != null && list.items.length > 0 && <div ref={sentinel} className="ci-sentinel" />}
