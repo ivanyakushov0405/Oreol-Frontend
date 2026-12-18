@@ -1,16 +1,18 @@
+import json
 import sqlite3
 from contextlib import closing
 
 from backend.media.attachments import MAX_PHOTOS, attachments_of, drop_attachments, media_url, purge_s3_keys
 from backend.core.config import DB_NAME
-from backend.core.database import db
+from backend.core.database import db, member_chat, welcome_room
 from backend.core.text import to_iso
 
 def purge_room(room_name: str) -> tuple[list[int], list[str]]:
-    """Deletes a room's messages with everything hanging on them; returns message ids and storage keys already purged."""
+    """Delete a room's messages and schedule cleanup of unreferenced storage keys."""
     conn = sqlite3.connect(DB_NAME)
     try:
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
             ids, orphans = delete_room_data(conn, room_name)
     finally:
         conn.close()
@@ -30,7 +32,7 @@ def delete_room_data(conn, room_name: str) -> tuple[list[int], list[str]]:
     conn.execute("DELETE FROM chat_read_log WHERE room = ?", (room_name,))
     return ids, orphans
 
-MSG_COLS = "id, room, username, content, timestamp, reply_to, edited_at, pinned, fwd_user, fwd_ts, sys"
+MSG_COLS = "id, room, username, content, timestamp, reply_to, edited_at, pinned, fwd_user, fwd_ts, sys, welcome_data"
 
 
 def reply_text(conn, q) -> str:
@@ -79,7 +81,26 @@ def msg_json(conn, r) -> dict:
             if q
             else {"id": r["reply_to"], "deleted": True}
         )
+    author = None
+    join_avatar = None
+    if r["sys"] == "member-joined":
+        member = conn.execute("SELECT avatar FROM users WHERE username = ?", (r["username"],)).fetchone()
+        if member and member["avatar"]:
+            join_avatar = "/api/uploads/avatars/" + member["avatar"]
+    if r["sys"] == "server-welcome":
+        server = conn.execute("SELECT id, name, short, gradient, avatar FROM servers WHERE id = ?", (r["room"][:-len("-welcome")],)).fetchone()
+        if server:
+            author = dict(server)
+            if author["avatar"]:
+                author["avatar"] = "/api/uploads/servers/" + author["avatar"]
+            channel = conn.execute("SELECT slug, name FROM channels WHERE room = ?", (r["room"],)).fetchone()
+            if channel:
+                author["channelId"] = channel["slug"]
+                author["channelName"] = channel["name"]
     return {
+        **({"serverAuthor": author} if author else {}),
+        **({"joinAvatar": join_avatar} if join_avatar else {}),
+        **({"welcomeData": json.loads(r["welcome_data"])} if r["welcome_data"] else {}),
         "id": r["id"],
         "user": r["username"],
         "content": r["content"],
@@ -142,6 +163,10 @@ def get_message(msg_id) -> dict | None:
 
 def save_system_message(room: str, user: str, kind: str, ref_id: int | None = None):
     conn = chat_conn()
+    conn.execute("BEGIN IMMEDIATE")
+    if ref_id is not None and not conn.execute("SELECT 1 FROM messages WHERE id = ? AND room = ?", (ref_id, room)).fetchone():
+        conn.close()
+        return None
     cur = conn.execute(
         "INSERT INTO messages (room, username, content, reply_to, sys) VALUES (?, ?, '', ?, ?)",
         (room, user, ref_id, kind),
@@ -181,6 +206,13 @@ def save_message_v2(
     An empty message without attachments is not saved and None is returned.
     """
     conn = connection if connection is not None else chat_conn()
+    if connection is None:
+        conn.execute("BEGIN IMMEDIATE")
+    channel = member_chat(conn, owner_id, room) if owner_id is not None else None
+    if owner_id is not None and (not channel or ("server_id" in channel.keys() and room == welcome_room(channel["server_id"]))):
+        if connection is None:
+            conn.close()
+        return None
     if reply_to is not None:
         ok = conn.execute("SELECT 1 FROM messages WHERE id = ? AND room = ? AND sys IS NULL", (reply_to, room)).fetchone()
         if not ok:
@@ -269,6 +301,17 @@ JOIN_FLOOR_SQL = (
 
 def join_floor(user_id: int, room: str) -> int:
     conn = db()
-    got = conn.execute(JOIN_FLOOR_SQL, (room, room, user_id)).fetchone()[0]
+    got = join_floor_in(conn, user_id, room)
     conn.close()
     return got or 0
+
+
+def join_floor_in(conn, user_id: int, room: str) -> int:
+    if room.endswith('-welcome'):
+        joined = conn.execute(
+            "SELECT MAX(m.id) FROM messages m JOIN users u ON u.username = m.username "
+            "WHERE m.room = ? AND m.sys = 'member-joined' AND u.id = ?", (room, user_id)
+        ).fetchone()[0]
+        if joined is not None:
+            return joined
+    return conn.execute(JOIN_FLOOR_SQL, (room, room, user_id)).fetchone()[0] or 0

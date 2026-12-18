@@ -99,8 +99,7 @@ export function PhotoGrid({ photos, onOpen }: { photos: Attachment[]; onOpen?: (
     >
       {a.video ? (
         <>
-          {/* #t makes Safari show the first frame instead of a black box. */}
-          <LoadingMedia kind="video" key={a.url} src={a.url + '#t=0.1'} muted playsInline preload="metadata" tabIndex={-1} />
+          <VideoPreview key={a.url} src={a.url} />
           <span className="ph-play">
             <Icon name="play" size={22} />
           </span>
@@ -551,9 +550,9 @@ export function PhotoViewer({ photos, start, onClose, onGoToMessage }: {
             <div className="phv-slide" key={k} style={{ left: `${k * 100}%` }} aria-hidden={k !== 0 || undefined}>
               {p.video ? (
                 k === 0 ? (
-                  <LoadingMedia kind="video" key={p.url} className="phv-img phv-video" src={p.url} controls autoPlay playsInline />
+                  <VideoPlayback key={p.url} src={p.url} />
                 ) : (
-                  <LoadingMedia kind="video" key={p.url + '#t=0.1'} className="phv-img phv-video" src={p.url + '#t=0.1'} muted playsInline preload="metadata" />
+                  <VideoPreview key={p.url} className="phv-img phv-video" src={p.url} />
                 )
               ) : (
                 <LoadingMedia kind="image" key={p.url} className="phv-img" src={p.url} alt="" draggable={false} />
@@ -594,4 +593,4 @@ export function ZoomAvatar({ className, url, children }: { className: string; ur
     </>
   );
 }
-import { LoadingMedia } from './LoadingMedia';
+import { LoadingMedia, VideoPlayback, VideoPreview } from './LoadingMedia';

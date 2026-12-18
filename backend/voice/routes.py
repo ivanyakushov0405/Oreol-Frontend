@@ -181,19 +181,33 @@ VOICE_LEAVE_GRACE = 15
 VOICE_TOKEN_AT: dict[str, float] = {}
 
 
+async def disconnect_voice_participant(username: str, rooms: list[str]) -> bool:
+    if not rooms or not LK_API_KEY or not LK_API_SECRET:
+        return True
+    complete = True
+    try:
+        async with api.LiveKitAPI(LK_API_URL, LK_API_KEY, LK_API_SECRET) as lk:
+            for room in set(rooms):
+                try:
+                    await lk.room.remove_participant(api.RoomParticipantIdentity(room=room, identity=username))
+                except api.TwirpError as exc:
+                    if exc.code != api.TwirpErrorCode.NOT_FOUND:
+                        complete = False
+                        print(f"voice drop {username}@{room}: {exc}")
+                except Exception as exc:
+                    complete = False
+                    print(f"voice drop {username}@{room}: {exc}")
+    except Exception as exc:
+        print(f"voice drop {username}: {exc}")
+        return False
+    return complete
+
+
 async def drop_voice_later(username: str, room: str, since: float):
     await asyncio.sleep(VOICE_LEAVE_GRACE)
     if VOICE_TOKEN_AT.get(username, 0) > since:
         return  # reloaded: already back
-    lk_api = None
-    try:
-        lk_api = api.LiveKitAPI(LK_API_URL, LK_API_KEY, LK_API_SECRET)
-        await lk_api.room.remove_participant(api.RoomParticipantIdentity(room=room, identity=username))
-    except Exception as e:
-        print(f"voice drop {username}@{room}: {e}")
-    finally:
-        if lk_api:
-            await lk_api.aclose()
+    await disconnect_voice_participant(username, [room])
 
 
 @router.post("/api/voice/leaving")

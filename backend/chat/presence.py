@@ -4,6 +4,17 @@ from fastapi import WebSocket
 
 from backend.core.database import db
 
+async def publish_welcome(ids):
+    if not ids:
+        return
+    from backend.chat.messages import get_message
+    for mid in ids:
+        found = get_message(mid)
+        if found:
+            await hub.send(found[0]["room"], {"type": "message", "message": found[1]})
+            await hub.nudge_unread(found[0]["room"], found[1])
+
+
 class ChatHub:
 
     def __init__(self):
@@ -110,10 +121,10 @@ class ChatHub:
             await self.send_direct(room, {"message": message})
             return
         conn = db()
-        names = {
-            r["username"]
+        members = {
+            r["username"]: r["id"]
             for r in conn.execute(
-                "SELECT u.username FROM channels c JOIN server_members m ON m.server_id = c.server_id "
+                "SELECT u.username, u.id FROM channels c JOIN server_members m ON m.server_id = c.server_id "
                 "JOIN users u ON u.id = m.user_id WHERE c.room = ?",
                 (room,),
             )
@@ -123,7 +134,15 @@ class ChatHub:
             if other == room:
                 continue
             for ws, name in list(socks):
-                if name in names:
+                if name in members:
+                    try:
+                        await ws.send_json({"type": "unread", "room": room, "message": message})
+                    except Exception:
+                        pass
+        if room.endswith('-welcome'):
+            # A new member can have no server room socket yet, but their session socket is already open.
+            for uid in members.values():
+                for ws in tuple(self.direct_watchers.get(uid, ())):
                     try:
                         await ws.send_json({"type": "unread", "room": room, "message": message})
                     except Exception:
@@ -140,6 +159,9 @@ class ChatHub:
             )
         }
         conn.close()
+        await self.send_users(names, payload)
+
+    async def send_users(self, names: set[str], payload: dict):
         for socks in list(self.rooms.values()):
             for ws, name in list(socks):
                 if name in names:

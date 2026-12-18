@@ -1,5 +1,5 @@
-import { DirectCallBadge, DirectChatList, DirectConversation, DirectUnreadBadge, useDirectChats } from '../../features/chat/DirectChats';
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { DIRECT_CHAT_OPENED, DirectCallBadge, DirectChatList, DirectConversation, DirectUnreadBadge, useDirectChats } from '../../features/chat/DirectChats';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { markForward, markReturn, parseRoute, paths, useUrlSync } from '../../app/router';
 import type { AppState } from '../../app/useAppState';
 import { STATUS_ITEMS } from '../../features/account/AccountMenu';
@@ -121,6 +121,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   }, []);
   useTabShadeClip(stageRef);
   const [tab, setTab] = useState<Tab>('servers');
+  const [directEntering, setDirectEntering] = useState(false);
   const [widgetRoom, setWidgetRoom] = useState<string>();
   const widgetBackPath = useRef<string>();
   // During the back swipe the lower screen renders again and appears under the sliding upper one.
@@ -276,13 +277,15 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   // Hide the lower screen only once the upper one has fully slid in, otherwise it is empty underneath during the animation.
   // Settings screens count as upper screens too: their background is transparent (the torus shows), so the screen below fades.
   const settingsOpen = [settingsHome, serverHome, !!settings, !!serverSection].filter(Boolean).length;
-  const directOpen = tab === 'chats' && (!!directChat || friendsOpen);
+  const directOpen = (tab === 'chats' || directEntering) && (!!directChat || friendsOpen);
   const splitCallOpen = directOpen && !!directChat && !!callRooms[directChat.room];
   const accountOverCall = directOpen && !!call && call.room === directChat?.room
     && (settings === 'account' || settings === 'account-edit');
   const underlyingTop = directOpen || !!open || members || settingsOpen > 0;
   const top = !!widgetRoom || underlyingTop;
   const settled = useSettled(underlyingTop);
+  const settledRef = useRef(settled);
+  settledRef.current = settled;
   const initialCover = useRef(false);
   useEffect(() => {
     if (settled) initialCover.current = false;
@@ -545,7 +548,43 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     setWidgetRoom(undefined);
   });
   if (widgetRoom) path = widgetPath;
+  const finishDirectEntry = useCallback((animated = false) => {
+    if (location.pathname !== paths.chats()) markForward();
+    if (animated && !settledRef.current) initialCover.current = true;
+    setTab('chats');
+    setOpen(null);
+    setVoiceChat(false);
+    setMembers(false);
+    setServerHome(false);
+    setServerSection(null);
+    setSettingsHome(false);
+    setSettings(null);
+    setChatMenu(false);
+    setChatInfo(false);
+    setCard(null);
+    setWidgetRoom(undefined);
+    setDirectEntering(false);
+  }, []);
+  const completeDirectEntry = useCallback(() => finishDirectEntry(true), [finishDirectEntry]);
+  useEffect(() => {
+    const opened = () => {
+      window.clearTimeout(leaveTimer.current);
+      setLeaving(null);
+      if (tab === 'chats' && !open && !members && !settingsOpen && !widgetRoom && !card) {
+        finishDirectEntry();
+      } else {
+        // Keep the source screen in place while the conversation enters over it.
+        setDirectEntering(true);
+      }
+    };
+    window.addEventListener(DIRECT_CHAT_OPENED, opened);
+    return () => window.removeEventListener(DIRECT_CHAT_OPENED, opened);
+  }, [tab, open, members, settingsOpen, widgetRoom, card, finishDirectEntry]);
+  useEffect(() => {
+    if (directEntering && !directChat) finishDirectEntry();
+  }, [directEntering, directChat, finishDirectEntry]);
   const applyRoute = (p: string) => {
+    if (directEntering) setDirectEntering(false);
     const restored = widgetBackPath.current === p;
     widgetBackPath.current = undefined;
     if (restored) return;
@@ -621,7 +660,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     if (key && !leaving) close(key, apply);
     else apply();
   };
-  useUrlSync(path, applyRoute, leaving != null, true);
+  useUrlSync(path, applyRoute, leaving != null || directEntering, true);
   const quietReady = useRef(false);
   useEffect(() => {
     // The first pass runs in the same commit as URL parsing while state is still empty; skip it.
@@ -642,6 +681,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   return (
     <div
       className={'m-app' + (app.glassChat ? ' glass-chat' : '') + (app.glassVoice ? ' glass-voice' : '') + (pillOver ? ' pill-over' : '') + (callSize.drag != null ? ' call-drag' : (callAnim || lastAnimKey.current !== animKey) && !onOwnVoice ? ' call-anim' : '')}
+      data-call-widget={inCall && !onOwnVoice && !callClosing || !!incoming ? '' : undefined}
       style={{ '--call-h': `${callSpace}px`, '--call-h-to': `${callSpaceTo}px` } as React.CSSProperties}
     >
       <MobileCall
@@ -824,8 +864,8 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       )}
 
       {directOpen && (
-        <DirectConversation app={app} mobile covered={!!widgetRoom} onBack={() => close('direct', () => selectDirectChat(undefined))}
-          screen={{ chat: 'm-full m-full-chat' + slide('direct'), info: slide('info'), closeInfo: (done) => close('info', done), openAccount: () => setSettings('account') }} />
+        <DirectConversation app={app} mobile covered={!!widgetRoom && !directEntering} onBack={() => close('direct', () => selectDirectChat(undefined))}
+          screen={{ chat: 'm-full m-full-chat' + slide('direct') + (directEntering ? ' m-direct-enter' : ''), entering: directEntering, onEntered: directEntering ? completeDirectEntry : undefined, info: slide('info'), closeInfo: (done) => close('info', done), openAccount: () => setSettings('account') }} />
       )}
 
       {chatCh && (
@@ -833,8 +873,8 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           <Hold hold={holdUnder.current}>
           <Head
             title={chatCh.name}
-            icon="chats"
-            onTitle={() => setChatInfo(true)}
+            icon={chatCh.welcome ? "user-plus" : "chats"}
+            onTitle={chatCh.welcome ? undefined : () => setChatInfo(true)}
             onBack={() => close('chat', () => setOpen(null))}
             actions={
               <>
@@ -897,7 +937,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
         </div>
       )}
 
-      {chatCh && chatInfo && chatCh === open && (
+      {chatCh && !chatCh.welcome && chatInfo && chatCh === open && (
         <ChatInfo
           key={chatCh.room}
           app={app}
@@ -1008,7 +1048,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           sheet
           serverIcon={app.server}
           serverOwner={cardMember?.serverOwner}
-          onCall={() => { setCard(null); void startCall(card); }}
+          onCall={() => void startCall(card)}
           name={card}
           me={card === app.name}
           at={{ x: 0, y: 0 }}
@@ -1148,7 +1188,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
         </div>
       )}
       {widgetRoom && (
-        <DirectConversation app={app} mobile room={widgetRoom} onBack={() => closeWidget()}
+        <DirectConversation app={app} mobile room={widgetRoom} covered={directEntering} onBack={() => closeWidget()}
           screen={{ chat: 'm-full m-full-chat m-widget-call' + slide('widget-call'), info: slide('info'), closeInfo: (done) => close('info', done), openAccount: () => openProfile(app.name) }} />
       )}
       </div>

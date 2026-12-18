@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, putUser, type PublicUser } from '../../shared/api';
-import { callMessageStage, firstPhotoUrl, isCallMessage, previewText, SERVER_DELETED, SERVER_NICKNAME_CHANGED, SERVER_UPDATED, type ChatMessage, type Server, type ServerNicknameChange } from '../../shared/model';
+import { callMessageStage, firstPhotoUrl, isCallMessage, previewText, SERVER_DELETED, SERVER_LEFT, SERVER_MEMBER_REMOVED, SERVER_NICKNAME_CHANGED, SERVER_UPDATED, type ChatMessage, type Server, type ServerMemberRemoved, type ServerNicknameChange } from '../../shared/model';
 
 type ServerEvent =
   | { type: 'unread'; room?: string; message?: ChatMessage | null }
@@ -17,6 +17,8 @@ type ServerEvent =
   | { type: 'server'; server: Server }
   | ({ type: 'server-nickname' } & ServerNicknameChange)
   | { type: 'server-deleted'; serverId: string }
+  | { type: 'server-left'; serverId: string }
+  | ({ type: 'server-member-removed' } & ServerMemberRemoved)
   | { type: 'pong' };
 
 /**
@@ -230,6 +232,8 @@ export function useChat(room: string | null, user: string) {
         else if (ev.type === 'server') window.dispatchEvent(new CustomEvent<Server>(SERVER_UPDATED, { detail: ev.server }));
         else if (ev.type === 'server-nickname') window.dispatchEvent(new CustomEvent<ServerNicknameChange>(SERVER_NICKNAME_CHANGED, { detail: ev }));
         else if (ev.type === 'server-deleted') window.dispatchEvent(new CustomEvent<string>(SERVER_DELETED, { detail: ev.serverId }));
+        else if (ev.type === 'server-left') window.dispatchEvent(new CustomEvent<string>(SERVER_LEFT, { detail: ev.serverId }));
+        else if (ev.type === 'server-member-removed') window.dispatchEvent(new CustomEvent<ServerMemberRemoved>(SERVER_MEMBER_REMOVED, { detail: ev }));
         else if (ev.type === 'unread') {
           window.dispatchEvent(new Event(UNREAD_CHANGED));
           if (ev.room && ev.message) announce(ev.room, ev.message);

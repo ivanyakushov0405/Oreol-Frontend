@@ -18,7 +18,7 @@ import { previewText } from '../../shared/model';
 import { dateFormat, serverText, t } from '../../shared/i18n';
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { ChatBody, ChatModal } from './ChatBody';
-import { DIRECT_CHAT_CHANGED, NEW_MESSAGE, TYPING_TTL, VOICE_LOCAL, forgetDirectHistory, useChat, type NewMessage } from './useChat';
+import { DIRECT_CHAT_CHANGED, NEW_MESSAGE, UNREAD_CHANGED, TYPING_TTL, VOICE_LOCAL, forgetDirectHistory, useChat, type NewMessage } from './useChat';
 import { presenceLine } from '../account/status';
 import { DisplayName, ProfileNames } from '../members/Nick';
 import { markRoomRead, RoomListMenu, useRoomMenu } from './RoomListMenu';
@@ -29,7 +29,9 @@ import { setMuted, useMutedRooms } from '../notifications/mute';
 type DirectChat = { room: string; user: PublicUser; unread?: number; pinned?: boolean; timestamp?: string; preview?: string; lastMessageId?: number | string; author?: string | null; read?: boolean };
 const chatTime = dateFormat({ hour: '2-digit', minute: '2-digit' });
 const chatDate = dateFormat({ day: 'numeric', month: 'short' });
+export const DIRECT_CHAT_OPENED = 'oreol:direct-chat-opened';
 const DirectContext = createContext<{
+  mobile: boolean;
   call: ReturnType<typeof useDirectCall>['call'];
   incoming: ReturnType<typeof useDirectCall>['rooms'][string] | undefined;
   callRooms: ReturnType<typeof useDirectCall>['rooms'];
@@ -216,6 +218,11 @@ export function DirectChatsProvider({ children, app, mobile }: { children: React
         const event = JSON.parse(data);
         if (event.type === 'pong') return;
         if (event.type === 'presence') { setPresence(event.statuses); return; }
+        if (event.type === 'unread') {
+          window.dispatchEvent(new Event(UNREAD_CHANGED));
+          if (event.message) window.dispatchEvent(new CustomEvent(NEW_MESSAGE, { detail: event }));
+          return;
+        }
         if (event.type === 'call') { handlers.current.receive(event as CallEvent); return; }
         if (event.type === 'call-resume-missed') { handlers.current.resumeMissed(event.id); return; }
         if (event.type === 'typing') {
@@ -282,7 +289,9 @@ export function DirectChatsProvider({ children, app, mobile }: { children: React
     putUsers([chat.user, me]);
     if (!existing) setChats((list) => [chat, ...list.filter((item) => item.room !== chat.room)]);
     select(chat.room);
-    if (location.pathname !== paths.chats()) {
+    if (mobile) {
+      window.dispatchEvent(new CustomEvent(DIRECT_CHAT_OPENED, { detail: chat.room }));
+    } else if (location.pathname !== paths.chats()) {
       history.pushState({ prev: location.pathname }, '', paths.chats());
       window.dispatchEvent(new PopStateEvent('popstate'));
     }
@@ -292,7 +301,7 @@ export function DirectChatsProvider({ children, app, mobile }: { children: React
   const open = async (peer: string) => { await openChat(peer); };
   const incoming = Object.values(callRooms).find((item) =>
     item.room !== visibleRoom && item.state === 'incoming' && !item.dismissed);
-  return <DirectContext.Provider value={{ call, incoming, callRooms, respond, setVisibleRoom, typingByRoom, startCall, endCall, chats, friendsOpen: room === 'friends', friends, friendsError, refreshFriends, addFriend, removeFriend, selected: chats.find((chat) => chat.room === room), select, open, refresh, error, loading }}>
+  return <DirectContext.Provider value={{ mobile, call, incoming, callRooms, respond, setVisibleRoom, typingByRoom, startCall, endCall, chats, friendsOpen: room === 'friends', friends, friendsError, refreshFriends, addFriend, removeFriend, selected: chats.find((chat) => chat.room === room), select, open, refresh, error, loading }}>
     {children}
     {!mobile && incoming && <ChatModal title={t('Входящий звонок')} movable onClose={() => dismiss(incoming)}>
       <div className="direct-call-preview">
@@ -569,7 +578,7 @@ function ChoosePeer({ close, open, friend }: { close: () => void; open: (usernam
     </form>;
 }
 
-type DirectScreen = { chat: string; info: string; closeInfo: (done: () => void) => void; openAccount: () => void };
+type DirectScreen = { chat: string; info: string; entering?: boolean; onEntered?: () => void; closeInfo: (done: () => void) => void; openAccount: () => void };
 
 export function DirectConversation({ app, mobile, onBack, screen, room, covered }: {
   app: AppState; mobile?: boolean; onBack?: () => void; screen?: DirectScreen; room?: string; covered?: boolean;
@@ -689,6 +698,43 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
   const { room, user } = direct;
   const chat = useChat(room, app.name);
   const [info, setInfo] = useState(false);
+  const [returningFromProfile, setReturningFromProfile] = useState(false);
+  const mobileChatScreen = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!mobile || !info) return;
+    const opened = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== room) return;
+      if (mobileChatScreen.current) setReturningFromProfile(true);
+      else setInfo(false);
+    };
+    window.addEventListener(DIRECT_CHAT_OPENED, opened);
+    return () => window.removeEventListener(DIRECT_CHAT_OPENED, opened);
+  }, [mobile, room, info]);
+  const enteringOverProfile = returningFromProfile || !!screen?.entering;
+  const onEntered = screen?.onEntered;
+  useLayoutEffect(() => {
+    const node = mobileChatScreen.current;
+    if (!enteringOverProfile || !node) return;
+    // The header and its shade travel with the chat during this forward transition.
+    node.dataset.settled = '';
+    const duration = Number.parseFloat(getComputedStyle(node).getPropertyValue('--screen-enter')) || 160;
+    const timing = { duration, easing: 'ease-out', fill: 'both' } as const;
+    const animation = node.animate([{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }], timing);
+    // Fade the covered surfaces as the glass chat enters, so they cannot flash through it at the end.
+    const sources = Array.from(node.parentElement?.querySelectorAll<HTMLElement>(':scope > :is(.m-slide, .m-under, .member-card.sheet, .member-sheet-backdrop)') ?? [])
+      .filter((source) => source !== node && !source.classList.contains('m-direct-enter'));
+    const fades = sources.map((source) => source.animate([{ opacity: getComputedStyle(source).opacity }, { opacity: 0 }], timing));
+    animation.onfinish = () => {
+      setInfo(false);
+      setReturningFromProfile(false);
+      onEntered?.();
+    };
+    return () => {
+      animation.onfinish = null;
+      animation.cancel();
+      fades.forEach((fade) => fade.cancel());
+    };
+  }, [enteringOverProfile, onEntered]);
   const profileKey = `oreol.direct.profile.${app.me.id}`;
   const [showProfile, setShowProfile] = useState(() => lsGet(profileKey) !== 'hidden');
   const callPanel = useRef<HTMLDivElement>(null);
@@ -808,7 +854,7 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
     </>;
     const dismiss = () => setInfo(false);
     return <>
-      {screen ? <main className={screen.chat + (here ? ' with-direct-call' : '')} {...(info ? { inert: '' } : {})}>{conversation}</main> : conversation}
+      {screen ? <main ref={mobileChatScreen} className={screen.chat + (here ? ' with-direct-call' : '') + (returningFromProfile ? ' m-direct-enter' : '')} {...(info && !returningFromProfile ? { inert: '' } : {})}>{conversation}</main> : conversation}
       {info && <ChatInfo app={app} chat={chat} channel={channel} directPeer={peer} full hideProfileActions={here} screen={screen?.info ?? ''}
         friendAction={(close) => <FriendMenuItem app={app} peer={peer} close={close} />}
         onClose={() => screen ? screen.closeInfo(dismiss) : dismiss()} />}

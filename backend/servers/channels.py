@@ -1,13 +1,12 @@
-import asyncio
-
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from backend.accounts.auth import current_user, unauthorized
-from backend.core.database import db, member_server
+from backend.core.database import db, member_server, welcome_room
 from backend.core.http import json_body
-from backend.chat.messages import purge_room
+from backend.chat.messages import delete_room_data
 from backend.chat.presence import hub
+from backend.media.attachments import purge_s3_keys
 from backend.servers.routes import (
     CATEGORY_NAME_MSG,
     CHANNEL_NAME_MSG,
@@ -18,14 +17,16 @@ from backend.servers.routes import (
     channels_changed,
     clean_category_name,
     clean_channel_name,
+    close_channel_connections,
+    ensure_server_layout,
     field_error,
     free_slug,
     name_taken,
     new_room,
     server_category,
     server_channel,
+    server_json,
 )
-from backend.voice.routes import close_voice_room
 
 router = APIRouter()
 
@@ -35,12 +36,14 @@ async def channel_create(server_id: str, request: Request):
     if not row:
         return unauthorized()
     data = await json_body(request)
+    welcome = data.get("kind") == "welcome"
     kind = "voice" if data.get("kind") == "voice" else "text"
     name = clean_channel_name(data.get("name", ""), kind)
     if not name:
         return field_error(VOICE_NAME_MSG if kind == "voice" else CHANNEL_NAME_MSG)
     conn = db()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         srv = member_server(conn, row["id"], server_id)
         if not srv:
             return JSONResponse({"error": "Вы не участник этого сервера"}, status_code=403)
@@ -48,6 +51,8 @@ async def channel_create(server_id: str, request: Request):
             return JSONResponse({"error": "Каналами и категориями управляет только владелец сервера"}, status_code=403)
         if conn.execute("SELECT COUNT(*) FROM channels WHERE server_id = ?", (srv["id"],)).fetchone()[0] >= MAX_CHANNELS:
             return JSONResponse({"error": "На сервере уже максимум каналов"}, status_code=400)
+        if welcome and conn.execute("SELECT 1 FROM channels WHERE room = ?", (welcome_room(server_id),)).fetchone():
+            return field_error("Канал приветствий уже есть", 409)
         if name_taken(conn, srv["id"], kind, name):
             return field_error("Канал с таким названием уже есть", 409)
         if "category" in data:
@@ -58,7 +63,7 @@ async def channel_create(server_id: str, request: Request):
         position = conn.execute(
             "SELECT COALESCE(MAX(position), -1) + 1 FROM channels WHERE server_id = ? AND category_id IS ?", (srv["id"], category)
         ).fetchone()[0]
-        room = new_room(srv["id"])
+        room = welcome_room(server_id) if welcome else new_room(server_id)
         conn.execute(
             "INSERT INTO channels (server_id, slug, name, kind, room, position, created_by, lk_room, category_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -102,11 +107,17 @@ async def channel_rename(server_id: str, slug: str, request: Request):
             return JSONResponse({"error": "Канал не найден"}, status_code=404)
         if srv["owner_id"] != row["id"]:
             return JSONResponse({"error": "Каналами и категориями управляет только владелец сервера"}, status_code=403)
-        name = clean_channel_name(data.get("name", ""), ch["kind"])
-        if not name:
+        name = clean_channel_name(data["name"], ch["kind"]) if "name" in data else ch["name"]
+        if "name" in data and not name:
             return field_error(VOICE_NAME_MSG if ch["kind"] == "voice" else CHANNEL_NAME_MSG)
-        if name_taken(conn, srv["id"], ch["kind"], name, skip_id=ch["id"]):
+        if "name" in data and name_taken(conn, srv["id"], ch["kind"], name, skip_id=ch["id"]):
             return field_error("Канал с таким названием уже есть", 409)
+        if ch["room"] == welcome_room(server_id) and "welcomeTemplate" in data:
+            template = data["welcomeTemplate"]
+            if not isinstance(template, str) or len(template.strip()) > 2000:
+                return field_error("Приветствие должно содержать не более 2000 символов")
+            conn.execute("UPDATE servers SET welcome_template = ? WHERE id = ?", (template.strip(), server_id))
+            srv = member_server(conn, row["id"], server_id)
         conn.execute("UPDATE channels SET name = ? WHERE id = ?", (name, ch["id"]))
         conn.commit()
         channel = conn.execute("SELECT * FROM channels WHERE id = ?", (ch["id"],)).fetchone()
@@ -116,6 +127,14 @@ async def channel_rename(server_id: str, slug: str, request: Request):
     return {"server": out, "channel": channel_json(channel)}
 
 
+def delete_channel_data(conn, channel):
+    ids, orphans = ([], []) if channel["room"] == welcome_room(channel["server_id"]) else delete_room_data(conn, channel["room"])
+    conn.execute("DELETE FROM channels WHERE id = ?", (channel["id"],))
+    if channel["base"]:
+        ensure_server_layout(conn, channel["server_id"])
+    return len(ids), orphans
+
+
 @router.delete("/api/servers/{server_id}/channels/{slug}")
 async def channel_delete(server_id: str, slug: str, request: Request):
     row = current_user(request)
@@ -123,27 +142,22 @@ async def channel_delete(server_id: str, slug: str, request: Request):
         return unauthorized()
     conn = db()
     try:
-        srv, ch = server_channel(conn, row["id"], server_id, slug)
-        if not ch:
-            return JSONResponse({"error": "Канал не найден"}, status_code=404)
-        if srv["owner_id"] != row["id"]:
-            return JSONResponse({"error": "Каналами и категориями управляет только владелец сервера"}, status_code=403)
-        if ch["base"]:
-            return JSONResponse({"error": "Основной канал нельзя удалить"}, status_code=400)
-        conn.execute("DELETE FROM channels WHERE id = ?", (ch["id"],))
-        conn.commit()
-        out = await channels_changed(conn, srv)
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            srv, ch = server_channel(conn, row["id"], server_id, slug)
+            if not ch:
+                return JSONResponse({"error": "Канал не найден"}, status_code=404)
+            if srv["owner_id"] != row["id"]:
+                return JSONResponse({"error": "Каналами и категориями управляет только владелец сервера"}, status_code=403)
+            if ch["base"]:
+                return JSONResponse({"error": "Основной канал нельзя удалить"}, status_code=400)
+            _, orphans = delete_channel_data(conn, ch)
+            out = server_json(conn, srv)
     finally:
         conn.close()
-    # Sockets still open on the room are closed; the client stops retrying on this code.
-    for ws, _ in list(hub.rooms.get(ch["room"], [])):
-        try:
-            await ws.close(code=4404)
-        except Exception:
-            pass
-    if ch["kind"] == "voice" and ch["lk_room"]:
-        await close_voice_room(ch["lk_room"])
-    await asyncio.to_thread(purge_room, ch["room"])
+    purge_s3_keys(orphans)
+    await hub.send_members(server_id, {"type": "server", "server": out})
+    await close_channel_connections(ch)
     return {"server": out}
 
 

@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { Status } from './model';
 import { serverText, t } from './i18n';
 import { clearSavedPreviews } from './previewCache';
+import { clearVideoMedia } from './videoMedia';
 import { loadingPreviewDelay, slowLoadingPreview } from './loadingPreview';
 
 export interface PublicUser {
@@ -41,7 +42,10 @@ export function hasSession(): boolean {
 }
 
 export function setSession(on: boolean) {
-  if (!on) clearSavedPreviews();
+  if (!on) {
+    clearSavedPreviews();
+    clearVideoMedia();
+  }
   try {
     if (on) localStorage.setItem(LS_AUTH, '1');
     else localStorage.removeItem(LS_AUTH);

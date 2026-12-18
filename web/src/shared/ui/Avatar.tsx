@@ -39,13 +39,16 @@ export function Avatar({
   size = 34,
   status,
   speaking,
+  fallbackAvatar,
 }: {
   name: string;
   size?: number;
   status?: Status;
   speaking?: boolean;
+  fallbackAvatar?: string;
 }) {
-  const url = useUser(name)?.avatar;
+  const user = useUser(name);
+  const url = user ? user.avatar : fallbackAvatar;
   // Until the picture loads, or if it fails, the generated letter on a gradient shows instead of an empty circle.
   const img = useLoaded(url) ? url : null;
   const background = img ? `center / cover no-repeat url("${img}")` : avatarGradient(name);

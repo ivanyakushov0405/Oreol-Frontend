@@ -6,7 +6,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from backend.accounts.auth import current_user, unauthorized
-from backend.core.database import db, member_server
+from backend.chat.presence import publish_welcome
+from backend.core.database import add_server_member, db, member_server
 from backend.core.http import json_body
 from backend.servers.routes import server_card_json, server_json
 from backend.core.text import clean_text, to_iso
@@ -134,7 +135,7 @@ def change_invite(server_id: str, invite_id: str, request: Request, replace: boo
 @router.api_route("/api/invites/{token}", methods=["GET", "POST"])
 async def server_invite(token: str, request: Request):
     digest = hashlib.sha256(token.encode()).hexdigest() if INVITE_TOKEN_RE.fullmatch(token) else None
-    return server_join(
+    return await server_join(
         request,
         "SELECT s.*, i.expires_at AS invite_expires_at FROM servers s JOIN server_invites i ON i.server_id = s.id "
         "WHERE i.token_hash = ? AND i.expires_at > CURRENT_TIMESTAMP AND i.revoked_at IS NULL AND s.private = 1",
@@ -146,13 +147,13 @@ async def server_invite(token: str, request: Request):
 
 @router.api_route("/api/servers/{server_id}/join", methods=["GET", "POST"])
 async def public_server_join(server_id: str, request: Request):
-    return server_join(
+    return await server_join(
         request, "SELECT * FROM servers WHERE id = ? AND private = 0", server_id,
         "Сервер не найден",
     )
 
 
-def server_join(request: Request, query: str, value: str | None, unavailable: str, invite: bool = False):
+async def server_join(request: Request, query: str, value: str | None, unavailable: str, invite: bool = False):
     user = current_user(request)
     if not user:
         return unauthorized()
@@ -183,10 +184,9 @@ def server_join(request: Request, query: str, value: str | None, unavailable: st
                     return JSONResponse({"error": "Приглашение истекло"}, status_code=410)
                 return JSONResponse({"error": unavailable}, status_code=404)
             if joining:
-                conn.execute(
-                    "INSERT OR IGNORE INTO server_members (server_id, user_id) VALUES (?, ?)", (srv["id"], user["id"])
-                )
-                conn.execute("DELETE FROM server_members_opt_out WHERE server_id = ? AND user_id = ?", (srv["id"], user["id"]))
+                ids = add_server_member(conn, srv["id"], user["id"])
+                conn.commit()
+                await publish_welcome(ids)
                 return {"server": server_json(conn, srv)}
             count = conn.execute("SELECT COUNT(*) FROM server_members WHERE server_id = ?", (srv["id"],)).fetchone()[0]
             result = {"serverId": srv["id"], "card": server_card_json(srv), "memberCount": count,

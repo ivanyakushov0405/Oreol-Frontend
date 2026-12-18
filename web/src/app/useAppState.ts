@@ -3,7 +3,7 @@ import { useChat } from '../features/chat/useChat';
 import { IS_MOBILE_DEVICE, savedVoice, useVoice, useVoiceRoster, type RosterEntry, type VoicePeer } from '../features/voice/useVoice';
 import { api, putUser, putUsers, refreshUsers, type Me, type Member } from '../shared/api';
 import type { Channel, Server, ServerId, Status } from '../shared/model';
-import { SERVER_NICKNAME_CHANGED, type ServerNicknameChange } from '../shared/model';
+import { SERVER_MEMBER_REMOVED, SERVER_NICKNAME_CHANGED, type ServerMemberRemoved, type ServerNicknameChange } from '../shared/model';
 import { useToast, type ToastKind } from '../shared/ui/Toast';
 import { t } from '../shared/i18n';
 import { useServerUnread } from '../features/servers/serverUnread';
@@ -177,6 +177,11 @@ export function useAppState(
     lsSet(LS_SERVER, id);
   };
   const server = serverById(serverId) ?? servers[0] ?? emptyServer;
+  useEffect(() => {
+    if (serverId === server.id) return;
+    setServerIdState(server.id);
+    lsSet(LS_SERVER, server.id);
+  }, [serverId, server.id]);
   const serverOf = useCallback((room: string) => servers.find((s) => s.channels.some((c) => c.room === room)), [servers]);
   // Both chat sockets follow the channel last opened on each server, per kind (key "server:kind", value its room).
   const [pick, setPick] = useState<Record<string, string>>(readPick);
@@ -234,8 +239,20 @@ export function useAppState(
         return { ...cache, [serverId]: rows.map((member) => member.username === username ? { ...member, serverNickname: nickname } : member) };
       });
     };
+    const remove = (event: Event) => {
+      const { serverId, username } = (event as CustomEvent<ServerMemberRemoved>).detail;
+      setMemberCache((cache) => {
+        const rows = cache[serverId];
+        if (!rows?.some((member) => member.username === username)) return cache;
+        return { ...cache, [serverId]: rows.filter((member) => member.username !== username) };
+      });
+    };
     window.addEventListener(SERVER_NICKNAME_CHANGED, update);
-    return () => window.removeEventListener(SERVER_NICKNAME_CHANGED, update);
+    window.addEventListener(SERVER_MEMBER_REMOVED, remove);
+    return () => {
+      window.removeEventListener(SERVER_NICKNAME_CHANGED, update);
+      window.removeEventListener(SERVER_MEMBER_REMOVED, remove);
+    };
   }, []);
   const loadMembers = useCallback(async () => {
     if (memberRequests.current.has(serverId)) return;

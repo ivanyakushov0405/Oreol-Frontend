@@ -4,6 +4,7 @@ import { systemTheme, type AppState, type ThemePref } from '../../app/useAppStat
 import { AccountEdit, AccountView } from './AccountSettings';
 import { Toggle } from './Toggle';
 import { CameraSettings, SoundSettings, VoiceDevices } from './VoiceSettings';
+import { VoiceShortcutSettings } from './VoiceShortcutSettings';
 import type { UserSection } from './nav';
 import { lang, setLang, t, type Lang } from '../../shared/i18n';
 
@@ -86,10 +87,12 @@ export function UserSettingsBody({
   app,
   section,
   onSection,
+  desktop = false,
 }: {
   app: AppState;
   section: UserSection;
   onSection?: (s: UserSection) => void;
+  desktop?: boolean;
 }) {
   const v = app.voice;
   switch (section) {
@@ -122,6 +125,7 @@ export function UserSettingsBody({
             <Toggle on={!v.deafened} onChange={() => v.toggleDeafen()} />
           </div>
         </div>
+        {desktop && <VoiceShortcutSettings />}
         <CameraSettings />
         <SoundSettings />
         </>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 
 /**
@@ -29,6 +29,26 @@ export function HoldButton({
   const startTimer = useRef(0);
   const finishTimer = useRef(0);
   const hintTimer = useRef(0);
+  const button = useRef<HTMLButtonElement>(null);
+  const progress = useRef(0);
+  useLayoutEffect(() => {
+    const el = button.current;
+    if (!el) return;
+    const from = progress.current;
+    const to = holding || done ? 1 : 0;
+    const duration = done ? 0 : holding ? ms - threshold : 550;
+    const start = performance.now();
+    let frame = 0;
+    const draw = (now: number) => {
+      const elapsed = duration ? Math.min(1, (now - start) / duration) : 1;
+      const fraction = holding || done ? elapsed : 1 - (1 - elapsed) ** 3;
+      progress.current = from + (to - from) * fraction;
+      el.style.setProperty('--hold-progress', `${progress.current * 100}%`);
+      if (elapsed < 1 && from !== to) frame = requestAnimationFrame(draw);
+    };
+    draw(start);
+    return () => cancelAnimationFrame(frame);
+  }, [holding, done, ms, threshold]);
   const cancel = () => {
     pressed.current = null;
     window.clearTimeout(startTimer.current);
@@ -88,9 +108,9 @@ export function HoldButton({
   );
   return (
     <button
+      ref={button}
       type="button"
       className={'btn btn-hold' + (holding || done ? ' holding' : '') + (done ? ' done' : '') + (className ? ' ' + className : '')}
-      style={{ '--hold-ms': `${ms - threshold}ms` } as React.CSSProperties}
       disabled={disabled}
       onPointerDown={(e) => {
         if (!e.isPrimary || e.button !== 0) return;
@@ -112,7 +132,6 @@ export function HoldButton({
       onBlur={cancel}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <span className="hold-fill" aria-hidden="true" />
       <span className="hold-label">{label}</span>
     </button>
   );

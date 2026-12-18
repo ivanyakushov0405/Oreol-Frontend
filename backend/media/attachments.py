@@ -140,37 +140,88 @@ def make_thumb(body: bytes) -> bytes:
         return out.getvalue()
 
 
-def purge_s3_keys(keys) -> None:
-    """Deletes bucket objects in the background so the response does not wait for the network."""
-    keys = [k for k in set(keys) if k]
-    if not keys or not S3_ACCESS_KEY:
-        return
+_media_delete_lock = threading.Lock()
 
-    def run():
-        for k in keys:
-            thumb_path(k).unlink(missing_ok=True)
+
+def flush_media_deletions(keys=None) -> int:
+    """Delete queued objects, returning the number of requested keys still pending."""
+    requested = set(keys) if keys is not None else None
+    if requested is not None and not requested:
+        return 0
+    with _media_delete_lock:
+        conn = db()
         try:
-            for i in range(0, len(keys), 1000):
-                s3().delete_objects(
-                    Bucket=S3_BUCKET, Delete={"Objects": [{"Key": k} for k in keys[i : i + 1000]], "Quiet": True}
+            with conn:
+                # A queued object must never be deleted while another message references it.
+                conn.execute("DELETE FROM media_deletions WHERE EXISTS (SELECT 1 FROM attachments a WHERE a.key = media_deletions.key)")
+                pending = [row[0] for row in conn.execute("SELECT key FROM media_deletions") if requested is None or row[0] in requested]
+        finally:
+            conn.close()
+        if not S3_ACCESS_KEY or not S3_SECRET_KEY:
+            return len(pending)
+        for i in range(0, len(pending), 1000):
+            batch = pending[i : i + 1000]
+            try:
+                result = s3().delete_objects(
+                    Bucket=S3_BUCKET, Delete={"Objects": [{"Key": key} for key in batch], "Quiet": True}
                 )
-        except (BotoCoreError, ClientError) as e:
-            print(f"s3 delete: {e}")
+            except (BotoCoreError, ClientError) as e:
+                print(f"s3 delete: {e}")
+                continue
+            failed = {item["Key"] for item in result.get("Errors", []) if item.get("Code") != "NoSuchKey"}
+            if failed:
+                print(f"s3 delete: {len(failed)} objects pending retry")
+            deleted = [key for key in batch if key not in failed]
+            for key in deleted:
+                try:
+                    thumb_path(key).unlink(missing_ok=True)
+                except OSError as e:
+                    print(f"thumb delete: {e}")
+            conn = db()
+            try:
+                with conn:
+                    conn.executemany("DELETE FROM media_deletions WHERE key = ?", ((key,) for key in deleted))
+            finally:
+                conn.close()
+        conn = db()
+        try:
+            return sum(1 for row in conn.execute("SELECT key FROM media_deletions") if requested is None or row[0] in requested)
+        finally:
+            conn.close()
 
-    threading.Thread(target=run, daemon=True).start()
+
+def purge_s3_keys(keys) -> None:
+    """Deletes bucket objects in the background so ordinary chat requests need not wait for S3."""
+    keys = set(keys)
+    if keys:
+        threading.Thread(target=flush_media_deletions, args=(keys,), daemon=True).start()
+
+
+async def retry_media_deletions():
+    while True:
+        try:
+            await asyncio.to_thread(flush_media_deletions)
+        except Exception as e:
+            print(f"media cleanup: {e}")
+        await asyncio.sleep(60)
 
 
 def drop_attachments(conn, where: str, args: tuple) -> list[str]:
-    """Deletes attachment rows matching the condition and returns keys nobody references anymore
-    (a forwarded message shares the original's file). The caller commits.
+    """Delete attachment rows and queue keys nobody references anymore.
+    A forwarded message shares the original's file. The caller commits both changes together.
     """
     keys = [r[0] for r in conn.execute(f"SELECT DISTINCT key FROM attachments WHERE {where}", args).fetchall()]
     conn.execute(f"DELETE FROM attachments WHERE {where}", args)
     if not keys:
         return []
-    marks = ",".join("?" * len(keys))
-    still = {r[0] for r in conn.execute(f"SELECT DISTINCT key FROM attachments WHERE key IN ({marks})", keys).fetchall()}
-    return [k for k in keys if k not in still]
+    orphans = []
+    for i in range(0, len(keys), 500):
+        batch = keys[i : i + 500]
+        marks = ",".join("?" * len(batch))
+        still = {r[0] for r in conn.execute(f"SELECT DISTINCT key FROM attachments WHERE key IN ({marks})", batch)}
+        orphans.extend(key for key in batch if key not in still)
+    conn.executemany("INSERT OR IGNORE INTO media_deletions (key) VALUES (?)", ((key,) for key in orphans))
+    return orphans
 
 
 def photo_info(body: bytes):
@@ -470,15 +521,19 @@ async def media(key: str, request: Request):
     if not att or not S3_ACCESS_KEY:
         return JSONResponse({"error": "not found"}, status_code=404)
     cache_headers = {}
-    if private and not is_file_key(key):
-        # Recheck room access before reusing the browser's copy of an immutable media object.
-        etag = f'"{key}"'
-        cache_headers = {"Cache-Control": "private, no-cache", "ETag": etag, "Vary": "Cookie, Authorization"}
+    etag = f'"{key}"'
+    if not is_file_key(key):
+        # A stable validator lets the browser reuse and combine ranges of the same video.
+        cache_headers = {"ETag": etag, "Cache-Control": "public, max-age=31536000, immutable"}
+        if private:
+            cache_headers.update({"Cache-Control": "private, no-cache", "Vary": "Cookie, Authorization"})
         if etag in [tag.strip().removeprefix("W/") for tag in request.headers.get("if-none-match", "").split(",")]:
             return Response(status_code=304, headers=cache_headers)
     # Browsers (Safari especially) read video in Range chunks and will not play without it.
     rng = RANGE_RE.match(request.headers.get("range", "").strip())
     if rng and not (rng[1] or rng[2]):
+        rng = None
+    if rng and not is_file_key(key) and request.headers.get("if-range", etag) != etag:
         rng = None
     get = {"Bucket": S3_BUCKET, "Key": key}
     if rng:
@@ -504,7 +559,7 @@ async def media(key: str, request: Request):
         headers["Cache-Control"] = "private, max-age=31536000, immutable"
     if private:
         headers["Cache-Control"] = "private, no-store"
-        headers.update(cache_headers)
+    headers.update(cache_headers)
     if obj.get("ContentLength") is not None:
         headers["Content-Length"] = str(obj["ContentLength"])
     status = 200

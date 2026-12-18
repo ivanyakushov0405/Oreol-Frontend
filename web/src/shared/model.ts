@@ -5,6 +5,7 @@ export type Status = 'online' | 'idle' | 'dnd' | 'offline';
 export interface Channel {
   id: string;
   name: string;
+  welcome?: boolean;
   kind: 'text' | 'voice';
   room: string;
   /** Category id, null outside categories. */
@@ -32,6 +33,8 @@ export interface Server {
   ownerId?: number | null;
   private?: boolean;
   categories: Category[];
+  welcomeTemplate?: string;
+  memberCount?: number;
   rootOrder?: string[];
   channels: Channel[];
 }
@@ -41,7 +44,7 @@ export function localizeServer(s: Server): Server {
   return {
     ...s,
     categories: (s.categories ?? []).map((g) => (g.name ? g : { ...g, name: g.base === 'voice' ? t('Голосовые каналы') : t('Текстовые каналы') })),
-    channels: s.channels.map((c) => (c.name ? c : { ...c, name: c.kind === 'voice' ? t('Основной войс') : t('Основной чат') })),
+    channels: s.channels.map((c) => (c.name ? c : { ...c, name: c.welcome ? t('Добро пожаловать') : c.kind === 'voice' ? t('Основной войс') : t('Основной чат') })),
   };
 }
 
@@ -51,12 +54,16 @@ export type ServerId = Server['id'];
 export const SERVER_UPDATED = 'oreol:server-updated';
 export const SERVER_DELETED = 'oreol:server-deleted';
 export const SERVER_LEFT = 'oreol:server-left';
+export const SERVER_MEMBER_REMOVED = 'oreol:server-member-removed';
 export const SERVER_NICKNAME_CHANGED = 'oreol:server-nickname-changed';
+export type ServerMemberRemoved = { serverId: string; username: string };
 export type ServerNicknameChange = { serverId: string; username: string; nickname: string };
 
 export function serverBackground(server: Pick<Server, 'avatar' | 'gradient'>) {
   return server.avatar ? `url("${server.avatar}") center / cover no-repeat, ${server.gradient}` : server.gradient;
 }
+
+export type WelcomePart = { type: 'text' | 'bold' | 'mention'; text: string; user?: string };
 
 export interface ChatMessage {
   id: string | number;
@@ -69,10 +76,17 @@ export interface ChatMessage {
   pinned?: boolean;
   reply?: { id: number | string; user?: string; content?: string; photo?: string | null; deleted?: boolean } | null;
   fwd?: { user: string; ts: string | null } | null;
+  serverAuthor?: Pick<Server, 'name' | 'short' | 'avatar' | 'gradient'> & { id?: string; channelId?: string; channelName?: string };
+  welcomeData?: { count?: number; parts?: WelcomePart[] };
+  joinAvatar?: string;
   sys?: string | null;
   replies?: number;
   attachments?: Attachment[];
   reactions?: Reaction[];
+}
+
+export function isUnreadMessage(m: Pick<ChatMessage, 'sys' | 'user'>, me: string) {
+  return m.user !== me && (!m.sys || m.sys === 'pin' || m.sys === 'member-joined' || m.sys === 'server-welcome');
 }
 
 export interface Reaction {

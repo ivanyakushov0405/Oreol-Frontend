@@ -1,12 +1,13 @@
 const presses = new WeakMap<Element, Animation>();
 const pointerStarts = new WeakMap<Element, number>();
+const liftedFields = new WeakMap<Element, () => void>();
 const SPRING_MS = 340;
 const NAVIGATION_LEAD_MS = 180;
 
 // Individual scale composes with the header's swipe and entrance transforms.
 export function springPress(el: Element, strength?: number) {
   presses.get(el)?.cancel();
-  const amplitude = strength ?? (el.matches('.m-head .pill-btn.glass') ? 1.6 : el.matches('.pill-btn.glass, .title-pill') ? .75 : 1);
+  const amplitude = strength ?? (el.matches('.composer .round') ? 1.2 : el.matches('.m-head .pill-btn.glass') ? 1.6 : el.matches('.pill-btn.glass, .title-pill') ? .75 : 1);
   const frames = [
     { scale: 1, easing: 'cubic-bezier(.22, .65, .35, 1)' },
     { scale: 1 - .07 * amplitude, offset: .3, easing: 'ease-in-out' },
@@ -33,6 +34,36 @@ export function springPointerDown(e: { button: number; isPrimary: boolean }, el:
   springPress(el, strength);
 }
 
+/** A field grows while the pointer is held, without capturing it from the text input. */
+export function liftPointerDown(e: { button: number; isPrimary: boolean; pointerId: number }, el: Element) {
+  if (e.button !== 0 || !e.isPrimary) return;
+  liftedFields.get(el)?.();
+  const initial = parseFloat(getComputedStyle(el).scale) || 1;
+  presses.get(el)?.cancel();
+  const lift = el.animate([{ scale: initial }, { scale: 1.025 }], { duration: 130, easing: 'ease-out', fill: 'forwards' });
+  presses.set(el, lift);
+  const release = () => {
+    window.removeEventListener('pointerup', end, true);
+    window.removeEventListener('pointercancel', end, true);
+    window.removeEventListener('blur', release);
+    liftedFields.delete(el);
+    // Let even a quick tap reach the full lifted size before returning.
+    void lift.finished.then(() => {
+      if (presses.get(el) !== lift) return;
+      lift.cancel();
+      if (!el.isConnected) return;
+      presses.set(el, el.animate([{ scale: 1.025 }, { scale: 1 }], {
+        duration: 360, easing: 'cubic-bezier(.22,.61,.36,1)',
+      }));
+    }, () => undefined);
+  };
+  const end = (event: PointerEvent) => { if (event.pointerId === e.pointerId) release(); };
+  liftedFields.set(el, release);
+  window.addEventListener('pointerup', end, true);
+  window.addEventListener('pointercancel', end, true);
+  window.addEventListener('blur', release);
+}
+
 export function springNavigate(e: { currentTarget: Element; isTrusted: boolean; detail: number }, navigate: () => void, strength?: number) {
   if (!e.isTrusted) return navigate();
   const el = e.currentTarget;
@@ -40,7 +71,7 @@ export function springNavigate(e: { currentTarget: Element; isTrusted: boolean; 
   pointerStarts.delete(el);
   if (started === undefined) springPress(el, strength);
   if (el.matches('.m-item')) return navigate();
-  const lead = el.matches('.m-head .pill-btn.glass') ? SPRING_MS : NAVIGATION_LEAD_MS;
+  const lead = el.matches('.m-head .pill-btn.glass, .composer.sel-mode > .round') ? SPRING_MS : NAVIGATION_LEAD_MS;
   const wait = lead - (started === undefined ? 0 : performance.now() - started);
   if (wait <= 0) return navigate();
   const press = presses.get(el);

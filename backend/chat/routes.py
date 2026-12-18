@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import re
 import urllib.parse
 
@@ -9,10 +8,9 @@ from fastapi.responses import JSONResponse
 
 from backend.media.attachments import MAX_PHOTOS, att_json, drop_attachments, purge_s3_keys
 from backend.accounts.auth import SESSION_COOKIE, current_user, same_origin, unauthorized, user_by_token
-from backend.core.database import db, member_chat
+from backend.core.database import db, member_chat, welcome_room
 from backend.servers.invites import INVITE_TOKEN_RE
 from backend.chat.messages import (
-    JOIN_FLOOR_SQL,
     MAX_REACTIONS_PER_USER,
     MSG_COLS,
     REACTIONS,
@@ -23,9 +21,9 @@ from backend.chat.messages import (
     get_pinned,
     get_reads,
     join_floor,
+    join_floor_in,
     mark_read,
     msg_json,
-    purge_room,
     reactions_of,
     save_message_v2,
     save_system_message,
@@ -34,29 +32,6 @@ from backend.chat.presence import hub
 from backend.core.text import MAX_MESSAGE_LEN, clean_text, to_iso
 
 router = APIRouter()
-
-# Admin endpoint: requires ADMIN_TOKEN (Authorization: Bearer <token>); disabled when ADMIN_TOKEN is empty.
-ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
-
-
-def admin_ok(request: Request) -> bool:
-    import hmac
-
-    auth = request.headers.get("authorization", "")
-    given = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-    return bool(ADMIN_TOKEN) and bool(given) and hmac.compare_digest(given.encode(), ADMIN_TOKEN.encode())
-
-
-@router.delete("/clear_chat/{room_name}")
-async def clear_chat(room_name: str, request: Request):
-    if not ADMIN_TOKEN:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    if not admin_ok(request):
-        return JSONResponse({"error": "forbidden"}, status_code=403)
-    ids, orphans = purge_room(room_name)
-    if ids:
-        await hub.send(room_name, {"type": "deleted", "ids": ids})
-    return {"ok": True, "messages": len(ids), "files": len(orphans)}
 
 @router.websocket("/api/ws/{room}")
 async def api_ws(websocket: WebSocket, room: str):
@@ -102,6 +77,15 @@ async def api_ws(websocket: WebSocket, room: str):
             except ValueError:
                 continue
             kind = data.get("type")
+            if kind in ("message", "edit", "react", "pin", "delete", "forward", "read"):
+                conn = db()
+                allowed = member_chat(conn, uid, room)
+                conn.close()
+                if not allowed:
+                    await websocket.close(code=4404)
+                    break
+            if "server_id" in channel.keys() and room == welcome_room(channel["server_id"]) and kind != "read":
+                continue
             if kind == "message":
                 content = clean_text(str(data.get("content", ""))).strip()[:MAX_MESSAGE_LEN]
                 reply_to = as_ids(data.get("reply_to"))[:1] if data.get("reply_to") is not None else []
@@ -166,7 +150,8 @@ async def api_ws(websocket: WebSocket, room: str):
                     await hub.send(room, {"type": "update", "message": get_message(found[0]["id"])[1]})
                     if on != bool(found[0]["pinned"]):
                         note = save_system_message(room, user, "pin" if on else "unpin", found[0]["id"])
-                        await hub.send(room, {"type": "message", "message": note})
+                        if note:
+                            await hub.send(room, {"type": "message", "message": note})
             elif kind == "delete":
                 ids = as_ids(data.get("ids"))
                 conn = chat_conn()
@@ -203,7 +188,7 @@ async def api_ws(websocket: WebSocket, room: str):
                 allowed = member_chat(conn, uid, target)
                 conn.close()
                 ids = as_ids(data.get("ids"))
-                if allowed and ids:
+                if allowed and ids and not ("server_id" in allowed.keys() and target == welcome_room(allowed["server_id"])):
                     conn = chat_conn()
                     marks = ",".join("?" * len(ids))
                     rows = conn.execute(
@@ -219,6 +204,7 @@ async def api_ws(websocket: WebSocket, room: str):
                             None,
                             r["fwd_user"] or r["username"],
                             r["fwd_ts"] or r["timestamp"],
+                            owner_id=uid,
                             copy_attachments_from=r["id"],
                         )
                         if msg:
@@ -287,13 +273,23 @@ async def unread_counts(request: Request):
     conn = chat_conn()
     for r in rooms:
         unread = conn.execute(
-            "SELECT content FROM messages WHERE room = ? AND (sys IS NULL OR sys = 'pin') AND username != ? "
-            f"AND id > COALESCE((SELECT last_id FROM chat_reads WHERE user_id = ? AND room = ?), ({JOIN_FLOOR_SQL}), 0) "
+            "SELECT content, sys, welcome_data FROM messages WHERE room = ? AND (sys IS NULL OR sys IN ('pin', 'member-joined', 'server-welcome')) AND username != ? "
+            "AND id > COALESCE((SELECT last_id FROM chat_reads WHERE user_id = ? AND room = ?), ?) "
             "AND id NOT IN (SELECT message_id FROM message_hidden WHERE user_id = ?)",
-            (r["room"], me, row["id"], r["room"], r["room"], r["room"], row["id"], row["id"]),
+            (r["room"], me, row["id"], r["room"], join_floor_in(conn, row["id"], r["room"]), row["id"]),
         ).fetchall()
         n = len(unread)
-        at = sum(1 for u in unread if mentions_tag(u["content"] or "", tag))
+        at = 0
+        for u in unread:
+            if u["sys"] == "member-joined":
+                continue
+            parts = json.loads(u["welcome_data"] or "{}").get("parts")
+            mentioned = mentions_tag(u["content"] or "", tag) if parts is None else any(
+                mentions_tag(part["text"], tag) if part["type"] == "text" else
+                part["type"] == "mention" and part.get("user", "").lower() == me.lower()
+                for part in parts
+            )
+            at += int(mentioned)
         cur = out.setdefault(r["server_id"], {"count": 0, "mentions": 0})
         cur["count"] += n
         cur["mentions"] += at

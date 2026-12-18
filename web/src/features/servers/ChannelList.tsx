@@ -153,7 +153,7 @@ export function ChannelList({
       <VoiceChannelRow key={c.id} app={app} c={c} active={active === c.id} badge={badge} onOpen={onOpen} onUser={onUser} menuProps={bindings({ room: c.room, joinVoice: () => onOpen(c) })} />
     ) : (
       <button key={c.id} {...channelPointer} className={'channel' + (active === c.id ? ' on' : '')} onClick={() => onOpen(c)} {...bindings({ room: c.room })}>
-        <Icon name="chats" size={18} />
+        <Icon name={c.welcome ? "user-plus" : "chats"} size={18} />
         <span className="name">{c.name}</span>
         <MutedMark room={c.room} />
         {badge(c)}

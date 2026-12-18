@@ -307,11 +307,11 @@ function CategoryDialog({ app, cat, onClose }: { app: AppState; cat?: Category; 
     }
   };
   return (
-    <Dialog title={cat ? t('Переименовать категорию') : t('Создать категорию')} onClose={onClose}>
+    <Dialog title={cat ? t('Настройки категории') : t('Создать категорию')} onClose={onClose}>
       <form className="dialog-form" onSubmit={submit}>
         <label className="acc-input">
           <span className="field-label">{t('Название категории')}</span>
-          <input className="input" autoFocus value={name} maxLength={32} placeholder={t('Новая категория')} onChange={(e) => (setName(e.target.value), setError(''))} />
+          <input className="input ch-category-name" autoFocus value={name} maxLength={32} placeholder={t('Новая категория')} onChange={(e) => (setName(e.target.value), setError(''))} />
           {error && <span className="field-hint error">{error}</span>}
         </label>
         <div className="dialog-actions">
@@ -419,7 +419,7 @@ export function ChannelsSettings({ app }: { app: AppState }) {
             <div key={keyOf(it)} className="ch-cat-row" data-drag-row>
               <DragHandle onPointerDown={(e) => drag.onPointerDown(e, i)} />
               <span className="grow ch-row-name">{it.cat.name}</span>
-              <button type="button" className="icon-btn" title={t('Переименовать')} aria-label={t('Переименовать')} onClick={() => setDialog({ kind: 'rename-category', cat: it.cat })}>
+              <button type="button" className="icon-btn" title={t('Настроить')} aria-label={t('Настроить')} onClick={() => setDialog({ kind: 'rename-category', cat: it.cat })}>
                 <Icon name="gear" size={18} />
               </button>
               <button type="button" className="icon-btn danger" title={t('Удалить')} aria-label={t('Удалить')} onClick={() => setDialog({ kind: 'delete-category', cat: it.cat })}>
@@ -429,10 +429,10 @@ export function ChannelsSettings({ app }: { app: AppState }) {
           ) : (
             <div key={keyOf(it)} className={'list-row ch-row' + (it.ch.category != null ? ' in-cat' : '')} data-drag-row>
               <DragHandle onPointerDown={(e) => drag.onPointerDown(e, i)} />
-              <Icon name={it.ch.kind === 'voice' ? 'voice' : 'chats'} size={18} />
+              <Icon name={it.ch.welcome ? 'user-plus' : it.ch.kind === 'voice' ? 'voice' : 'chats'} size={18} />
               <span className="grow ch-row-name">{it.ch.name}</span>
-              <span className="ch-row-kind">{it.ch.base ? t('Основной') : it.ch.kind === 'voice' ? t('Голосовой') : t('Текстовый')}</span>
-              <button type="button" className="icon-btn" title={t('Переименовать')} aria-label={t('Переименовать')} onClick={() => setDialog({ kind: 'rename', channel: it.ch })}>
+              <span className="ch-row-kind">{it.ch.welcome ? t('Вступления') : it.ch.base ? t('Основной') : it.ch.kind === 'voice' ? t('Голосовой') : t('Текстовый')}</span>
+              <button type="button" className="icon-btn" title={t('Настроить')} aria-label={t('Настроить')} onClick={() => setDialog({ kind: 'rename', channel: it.ch })}>
                 <Icon name="gear" size={18} />
               </button>
               <button

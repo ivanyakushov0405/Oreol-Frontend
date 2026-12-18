@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { userByTag } from '../../shared/api';
-import { cleanText, handleOf, MENTION_ALL } from '../../shared/model';
+import { cleanText, handleOf, MENTION_ALL, type ChatMessage } from '../../shared/model';
 import { openProfile } from '../profile/profile';
 import { invitePreviewPath, openInviteLink } from '../servers/inviteLink';
 
@@ -17,6 +17,12 @@ export function mentionsMe(text: string, myTag: string) {
     if (t === mine || MENTION_ALL.includes(t)) return true;
   }
   return false;
+}
+export function messageMentionsMe(message: Pick<ChatMessage, 'content' | 'sys' | 'welcomeData'>, tag: string, username: string) {
+  if (message.sys === 'member-joined') return false;
+  const parts = message.welcomeData?.parts;
+  return parts ? parts.some((part) => part.type === 'text' ? mentionsMe(part.text, tag) : part.type === 'mention' &&
+    (part.user?.toLowerCase() === username.toLowerCase() || part.text.toLowerCase() === tag.toLowerCase())) : mentionsMe(message.content || '', tag);
 }
 const URL_RE = /(?<![A-Za-z0-9_./@])(?:https?:\/\/|www\.)[^\s<>"]+[^\s<>".,;:!?)\]}'»]/gi;
 export const linkHref = (u: string) => (/^https?:/i.test(u) ? u : 'https://' + u);

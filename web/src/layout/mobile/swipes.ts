@@ -350,7 +350,6 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         // The screen is long open: dropping "animation: none" with the gesture must not replay its entry animation.
         n.dataset.settled = '';
         delete el.dataset.swipe;
-        if (!voiceChat) delete n.dataset.swiping;
         const go = !cancelled && (cur.dx > w * 0.28 || (Math.max(v, vEnd) > 0.38 && cur.dx > 24));
         if (go) {
           // Slides further from where it was released (see @keyframes m-slide-out) at the finger's speed, without

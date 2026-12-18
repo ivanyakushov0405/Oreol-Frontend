@@ -2,7 +2,8 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Compo
 import { createPortal } from 'react-dom';
 import { haptic } from '../../shared/haptic';
 import { Icon } from '../../shared/icons';
-import { firstPhotoUrl, handleOf, isCallMessage, type Attachment, type ChatMessage } from '../../shared/model';
+import { firstPhotoUrl, handleOf, isCallMessage, isUnreadMessage, type Attachment, type ChatMessage } from '../../shared/model';
+import { MemberJoined, WelcomeMessage } from './WelcomeMessage';
 import { Avatar } from '../../shared/ui/Avatar';
 import { Nick, useDisplayName } from '../members/Nick';
 import { userMenuProps } from '../members/userMenu';
@@ -171,6 +172,8 @@ export function MessageList(props: ListProps) {
       onView: (id: number) => latest.current.onView?.(id),
       onOlder: () => latest.current.onOlder?.(),
       onSeen: (id: number) => latest.current.onSeen?.(id),
+      onNewBelow: (id: number) => latest.current.onNewBelow?.(id),
+      onResult: (id: ChatMessage['id']) => latest.current.onResult?.(id),
     }),
     [],
   );
@@ -185,6 +188,8 @@ export function MessageList(props: ListProps) {
       onView={props.onView && stable.onView}
       onOlder={props.onOlder && stable.onOlder}
       onSeen={props.onSeen && stable.onSeen}
+      onNewBelow={props.onNewBelow && stable.onNewBelow}
+      onResult={props.onResult && stable.onResult}
       lang={lang}
     />
   );
@@ -202,6 +207,7 @@ const MessageListView = memo(MessageListImpl, (a, b) => {
 });
 
 const HEART = '❤️';
+const screenMoving = (el: HTMLElement) => !!el.closest('.m-stage[data-swipe], .m-stage[data-swiped], .m-slide.out, .m-direct-enter, .m-voice-chat[data-swiping]');
 /** A double tap on these does their own thing. */
 const HEART_SKIP = 'button:not(.msg), a, input, textarea, video, .photos, .msg-files, .msg-reply, .reactions, .msg-ava, .msg-nick, .link-card, [role="button"], [role="link"]';
 
@@ -263,7 +269,7 @@ function MessageListImpl({
   // After a reload the saved row may be older than the first page: older pages load until it is there.
   const sought = useRef<{ room: string; pages: number }>({ room: '', pages: 0 });
   if (sought.current.room !== room) sought.current = { room, pages: 0 };
-  const firstNew = newAfter !== 0 ? all.findIndex((m) => !m.sys && m.user !== me && Number(m.id) > newAfter) : -1;
+  const firstNew = newAfter !== 0 ? all.findIndex((m) => isUnreadMessage(m, me) && Number(m.id) > newAfter) : -1;
   const spotId = Number(spots.get(room)?.id) || 0;
   const unreadBeforeWindow = !cur && firstNew >= 0 && Number(all[0]?.id) > newAfter;
   const seeking =
@@ -402,6 +408,7 @@ function MessageListImpl({
   };
   useEffect(() => () => window.clearTimeout(spotTimer.current), [room]);
   const reveal = () => {
+    if (ref.current && screenMoving(ref.current)) return false;
     const { firstIdx: a, endIdx: b } = winRef.current;
     if (a <= 0) return false;
     keepAnchor();
@@ -422,6 +429,7 @@ function MessageListImpl({
   const trimLater = () => {
     window.clearTimeout(trimTimer.current);
     trimTimer.current = window.setTimeout(() => {
+      if (ref.current && screenMoving(ref.current)) return void trimLater();
       const { all: list, firstIdx: i, endIdx: e } = winRef.current;
       if (!stick.current || e < list.length || list.length - i <= WINDOW + STEP) return;
       setRange(list.length - WINDOW, list.length);
@@ -442,6 +450,7 @@ function MessageListImpl({
   // Layout offsets ignore the transforms used by message and screen animations.
   const gradient = useRef<{ bubble: HTMLElement; top: number; height: number; by: number }[]>([]);
   const paintGrad = (el: HTMLElement, measure = false) => {
+    if (screenMoving(el)) return;
     const h = el.clientHeight;
     const scroll = el.scrollTop;
     if (measure) {
@@ -541,9 +550,9 @@ function MessageListImpl({
   const toFirstUnread = (el: HTMLElement) => {
     if (myRead === undefined || !unreadBelow) return false;
     const { all: list, firstIdx: a, endIdx: b } = winRef.current;
-    const other = (m: ChatMessage) => (!m.sys || m.sys === 'pin') && m.user !== me;
+    const other = (m: ChatMessage) => isUnreadMessage(m, me);
     // Where the "New" line is (the first message after it), else the first unread message.
-    let i = newAfter !== 0 ? list.findIndex((m) => Number(m.id) > newAfter && !m.sys && m.user !== me) : -1;
+    let i = newAfter !== 0 ? list.findIndex((m) => Number(m.id) > newAfter && isUnreadMessage(m, me)) : -1;
     if (i < 0) i = list.findIndex((m) => Number(m.id) > myRead && other(m));
     if (i < 0) return false;
     const id = String(list[i].id);
@@ -633,7 +642,7 @@ function MessageListImpl({
     raf.current = requestAnimationFrame(() => {
       raf.current = 0;
       const el = ref.current;
-      if (!el) return;
+      if (!el || screenMoving(el)) return;
       const box = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
       const top = box.top + parseFloat(cs.paddingTop || '0');
@@ -706,7 +715,7 @@ function MessageListImpl({
     el?.querySelectorAll<HTMLElement>('.msg-out:not([style*="--h"])').forEach((n) => n.style.setProperty('--h', `${n.offsetHeight}px`));
     const last = all.length ? Number(all[all.length - 1].id) || 0 : 0;
     if (!stick.current && lastSeen.current && last > lastSeen.current) {
-      const fresh = all.filter((m) => Number(m.id) > lastSeen.current && m.user !== me && !m.sys).length;
+      const fresh = all.filter((m) => Number(m.id) > lastSeen.current && isUnreadMessage(m, me)).length;
       if (fresh) setUnread((n) => n + fresh);
       if (fresh && myRead !== undefined) onNewBelow?.(myRead);
     }
@@ -780,14 +789,17 @@ function MessageListImpl({
     let settle = 0;
     let frame = 0;
     const full = () => {
+      if (screenMoving(el)) return;
       sizeHead(el);
       if (holding.current === roomRef.current) toSpot(el);
       else if (centering.current === roomRef.current) centerNew(el);
       if (stick.current) el.scrollTop = rest(el);
       report();
       paintGrad(el, true);
+      if (prevTop.current) prevTop.current.h = el.scrollHeight;
     };
     const pin = () => {
+      if (screenMoving(el)) return;
       // While the call widget animates, the padding changes every frame: only keep the bottom pinned (cheap)
       // and do the full re-measure once the padding settles.
       if (el.closest('.call-anim')) {
@@ -808,11 +820,11 @@ function MessageListImpl({
     };
     const composerHeight = () => {
       full();
-      if (prevTop.current) prevTop.current.h = el.scrollHeight;
     };
     const chat = el.parentElement;
     chat?.addEventListener('oreol:composer-height', composerHeight);
     const ro = new ResizeObserver(() => {
+      if (screenMoving(el)) return;
       if (holding.current === roomRef.current) toSpot(el);
       else if (stick.current) el.scrollTop = rest(el);
       if (el.matches('.direct-call-half[data-resizing] + .chat .chat-scroll')) {
@@ -834,14 +846,28 @@ function MessageListImpl({
     observeComposer();
     Array.from(el.children).forEach((c) => ro.observe(c));
     const mo = new MutationObserver((list) => {
-      list.forEach((m) => m.addedNodes.forEach((n) => n instanceof Element && ro.observe(n)));
+      list.forEach((m) => {
+        m.removedNodes.forEach((n) => n instanceof Element && ro.unobserve(n));
+        m.addedNodes.forEach((n) => n instanceof Element && ro.observe(n));
+      });
       schedule();
     });
     mo.observe(el, { childList: true });
     const composerObserver = new MutationObserver(observeComposer);
     if (el.parentElement) composerObserver.observe(el.parentElement, { childList: true });
     const surface = el.closest('.m-slide, .main, .side-chat');
-    surface?.addEventListener('animationend', schedule);
+    const surfaceAnimationEnd = (event: Event) => { if (event.target === surface) schedule(); };
+    surface?.addEventListener('animationend', surfaceAnimationEnd);
+    const stage = el.closest('.m-stage');
+    const motionObserver = new MutationObserver(() => {
+      if (screenMoving(el)) {
+        stopEase(el);
+        return;
+      }
+      schedule();
+    });
+    if (stage) motionObserver.observe(stage, { attributes: true, attributeFilter: ['data-swipe', 'data-swiped'] });
+    if (stage && surface) motionObserver.observe(surface, { attributes: true, attributeFilter: ['class', 'data-swiping'] });
     document.addEventListener('visibilitychange', schedule);
     return () => {
       window.clearTimeout(settle);
@@ -849,8 +875,9 @@ function MessageListImpl({
       ro.disconnect();
       mo.disconnect();
       composerObserver.disconnect();
+      motionObserver.disconnect();
       chat?.removeEventListener('oreol:composer-height', composerHeight);
-      surface?.removeEventListener('animationend', schedule);
+      surface?.removeEventListener('animationend', surfaceAnimationEnd);
       document.removeEventListener('visibilitychange', schedule);
     };
   }, []);
@@ -1054,7 +1081,7 @@ function MessageListImpl({
   // Messages one person sends in a row form a group: the name only on the first, avatar and tail only on the
   // last. A new day, the "new" line or a long pause starts a new group.
   const groupBreak =
-    newAfter !== 0 ? messages.findIndex((m) => !m.sys && m.user !== me && Number(m.id) > newAfter) : -1;
+    newAfter !== 0 ? messages.findIndex((m) => isUnreadMessage(m, me) && Number(m.id) > newAfter) : -1;
   const joins = (i: number, acrossDivider = false) => {
     const a = messages[i - 1];
     const b = messages[i];
@@ -1075,7 +1102,7 @@ function MessageListImpl({
         </div>,
       );
     }
-    if (newAfter !== 0 && !newPlaced && !m.sys && m.user !== me && Number(m.id) > newAfter) {
+    if (newAfter !== 0 && !newPlaced && isUnreadMessage(m, me) && Number(m.id) > newAfter) {
       newPlaced = true;
       items.push(
         <div className={'new-line' + (newClosing ? ' closing' + (joins(i, true) ? ' joining' : '') : '')} key="new-line" role="separator" aria-label={t('Новые сообщения')}>
@@ -1090,6 +1117,14 @@ function MessageListImpl({
     if (isCallMessage(m)) {
       items.push(<CallHistoryMessage key={m.id} message={m} me={me} date={d}
         press={m.leaving ? undefined : pressProps(m)} />);
+      return;
+    }
+    if (m.sys === 'member-joined') {
+      items.push(<MemberJoined key={m.id} message={m} />);
+      return;
+    }
+    if (m.sys === 'server-welcome' && m.serverAuthor) {
+      items.push(<WelcomeMessage key={m.id} message={m} time={timeFmt.format(d)} myTag={myTag} />);
       return;
     }
     if (m.sys === 'pin' || m.sys === 'unpin') {
@@ -1283,7 +1318,7 @@ function MessageListImpl({
       onTouchCancel={() => void (motion.current.touch = false)}
       onScroll={(e) => {
         const el = e.currentTarget;
-        if (el.matches('.direct-call-half[data-resizing] + .chat .chat-scroll')) return;
+        if (screenMoving(el) || el.matches('.direct-call-half[data-resizing] + .chat .chat-scroll')) return;
         dayAwake();
         const mo = motion.current;
         const now = performance.now();

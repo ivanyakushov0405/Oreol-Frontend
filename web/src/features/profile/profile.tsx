@@ -107,7 +107,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor,
   const profile = useUser(name);
   const me = name === app.name;
   const display = profile?.displayName || name;
-  const { open: openDirect, startCall, call, callRooms } = useDirectChats();
+  const { mobile, open: openDirect, startCall, call, callRooms } = useDirectChats();
   const callActivity = direct ? directCallActivity(Object.values(callRooms).find((item) => item.peer === name)) : null;
   const globalStatus = app.statusOf(name);
   const voiceAt = app.voiceWhere(name);
@@ -183,11 +183,11 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor,
           </button>
         ) : (
           <>
-            {!direct && <button type="button" className="mc-btn primary" onClick={() => { onClose?.(); void openDirect(name).catch((err: Error) => app.notify(err.message, 'error')); }}>
+            {!direct && <button type="button" className="mc-btn primary" onClick={() => { if (!mobile) onClose?.(); void openDirect(name).catch((err: Error) => app.notify(err.message, 'error')); }}>
               {actionContent('chats', t('Написать'))}
             </button>}
             {call?.peer !== name && <button type="button" className={direct ? 'mc-btn primary' : 'mc-btn'} disabled={callDisabled}
-              onClick={callDisabled ? undefined : () => { onClose?.(); void startCall(name); }}>
+              onClick={callDisabled ? undefined : () => { if (!mobile) onClose?.(); void startCall(name); }}>
               {actionContent('phone', t('Позвонить'))}
             </button>}
             {notificationAction}

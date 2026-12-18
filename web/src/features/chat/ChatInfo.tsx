@@ -13,7 +13,7 @@ import { DisplayName } from '../members/Nick';
 import { setMuted, useMuted } from '../notifications/mute';
 import { MessageList } from './MessageList';
 import { PhotoViewer } from './Photos';
-import { galleryImageSource, LoadingMedia } from './LoadingMedia';
+import { galleryImageSource, LoadingMedia, VideoPreview } from './LoadingMedia';
 import { SlidingSelection } from '../../shared/ui/SlidingSelection';
 import { invitePreviewPath, openInviteLink } from '../servers/inviteLink';
 import { linksInText } from './mentions';
@@ -444,7 +444,7 @@ export function ChatInfo({
   const oldest = hasHistory ? chat.messages.find((m) => Number(m.id) > 0)?.id : null;
   const mediaPath = `/api/chat/${enc}/media?kind=${tab}&limit=60` + (oldest ? `&before_message=${oldest}` : '');
   const mediaKey = JSON.stringify([app.me.id, mediaPath]);
-  const remote = usePaged<MediaItem>(complete ? null : mediaPath, 'items', mediaKey);
+  const remote = usePaged<MediaItem>(channel.welcome || complete ? null : mediaPath, 'items', mediaKey);
   const combined = useMemo(() => {
     if (complete || !remote.items.length) return localItems;
     const items = [...localItems, ...remote.items];
@@ -524,7 +524,7 @@ export function ChatInfo({
                       <button type="button" className="ci-tile" onClick={() => setViewer(i)} aria-label={TABS.find((item) => item.id === tab)?.label} title={when(a.ts)}>
                         {a.video ? (
                           <>
-                            <LoadingMedia kind="video" key={a.url} src={a.url + '#t=0.1'} preload="metadata" muted playsInline tabIndex={-1} />
+                            <VideoPreview key={a.url} src={a.url} />
                             <span className="ci-play">
                               <Icon name="play" size={16} />
                             </span>
@@ -607,7 +607,7 @@ export function ChatInfo({
             <Icon name="back" size={24} />
           </button>
           <div className="title-pill glass ci-titlecard">
-            {!directPeer && <Icon name={channel.kind === 'voice' ? 'voice' : 'chats'} size={24} className="title-ico" />}
+            {!directPeer && <Icon name={channel.welcome ? 'user-plus' : channel.kind === 'voice' ? 'voice' : 'chats'} size={24} className="title-ico" />}
             <div style={{ minWidth: 0 }}>
               <div className="t">{directPeer ? t('Профиль') : channel.name}</div>
               {!directPeer && <div className="s">
@@ -627,7 +627,7 @@ export function ChatInfo({
         <Banner name={directPeer} />
         <ProfileDetails app={app} name={directPeer} direct chatActions={actionItems} hideActions={hideProfileActions} onClose={close} />
         {attachments}
-      </div> : attachments}
+      </div> : channel.welcome ? null : attachments}
     </div>
   );
 

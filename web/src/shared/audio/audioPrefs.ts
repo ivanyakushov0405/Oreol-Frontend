@@ -10,6 +10,8 @@ export interface AudioPrefs {
   videoId: string;
   sounds: boolean;
   soundVolume: number;
+  micShortcut: string | null;
+  deafenShortcut: string | null;
 }
 
 const KEY = 'oreol.audio';
@@ -26,13 +28,21 @@ const DEFAULTS: AudioPrefs = {
   inputVolume: 1,
   outputVolume: 1,
   videoId: '',
+  micShortcut: 'Shift+KeyM',
+  deafenShortcut: 'Shift+KeyD',
 };
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 function load(): AudioPrefs {
   try {
     const p: AudioPrefs = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
+    if (!JSON.parse(localStorage.getItem(KEY) || '{}').shortcutDefaultsVersion) {
+      p.micShortcut ??= p.deafenShortcut === DEFAULTS.micShortcut ? null : DEFAULTS.micShortcut;
+      p.deafenShortcut ??= p.micShortcut === DEFAULTS.deafenShortcut ? null : DEFAULTS.deafenShortcut;
+    }
     p.sensitivity = clamp(p.sensitivity, SENS_MIN, SENS_MAX);
+    if (typeof p.micShortcut !== 'string') p.micShortcut = null;
+    if (typeof p.deafenShortcut !== 'string') p.deafenShortcut = null;
     return p;
   } catch {
     return DEFAULTS;
@@ -49,7 +59,7 @@ export function getAudioPrefs() {
 export function setAudioPrefs(patch: Partial<AudioPrefs>) {
   prefs = { ...prefs, ...patch };
   try {
-    localStorage.setItem(KEY, JSON.stringify(prefs));
+    localStorage.setItem(KEY, JSON.stringify({ ...prefs, shortcutDefaultsVersion: 1 }));
   } catch {
     /* storage unavailable */
   }

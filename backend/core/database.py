@@ -1,3 +1,5 @@
+import json
+import re
 import sqlite3
 
 from backend.core.config import DB_NAME
@@ -28,6 +30,7 @@ def init_chat_features():
         ("fwd_user", "TEXT"),
         ("fwd_ts", "DATETIME"),
         ("sys", "TEXT"),  # service row in the list: 'pin' / 'unpin', reply_to points at the message
+        ("welcome_data", "TEXT"),
     ):
         if name not in cols:
             conn.execute(f"ALTER TABLE messages ADD COLUMN {name} {decl}")
@@ -87,6 +90,9 @@ def init_attachments_db():
         );
         CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id);
         CREATE INDEX IF NOT EXISTS attachments_key ON attachments(key);
+        CREATE TABLE IF NOT EXISTS media_deletions (
+            key TEXT PRIMARY KEY
+        );
         """
     )
     # original file name, only for documents (photos and videos have none)
@@ -223,6 +229,8 @@ def init_servers_db():
         """
     )
     server_cols = {r["name"] for r in conn.execute("PRAGMA table_info(servers)")}
+    if "welcome_template" not in server_cols:
+        conn.execute("ALTER TABLE servers ADD COLUMN welcome_template TEXT NOT NULL DEFAULT ''")
     invite_cols = {r["name"] for r in conn.execute("PRAGMA table_info(server_invites)")}
     if "token" not in invite_cols:
         conn.execute("ALTER TABLE server_invites ADD COLUMN token TEXT")
@@ -281,19 +289,124 @@ def init_servers_db():
     # Existing users join every auto_join server (dated by their registration).
     if "nickname" not in {r["name"] for r in conn.execute("PRAGMA table_info(server_members)")}:
         conn.execute("ALTER TABLE server_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
-    conn.execute(
-        "INSERT OR IGNORE INTO server_members (server_id, user_id, joined_at) "
-        "SELECT s.id, u.id, u.created_at FROM servers s, users u WHERE s.auto_join = 1 "
-        "AND NOT EXISTS (SELECT 1 FROM server_members_opt_out o WHERE o.server_id = s.id AND o.user_id = u.id)"
-    )
+    if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        repair_legacy_welcome_channels(conn)
+        conn.execute("PRAGMA user_version = 1")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+        conn.execute("UPDATE servers SET welcome_template = '' WHERE welcome_template = ?", ("Добро пожаловать на {server}, {username}! Теперь нас {count}.",))
+        restore_legacy_welcome_data(conn)
+        conn.execute("PRAGMA user_version = 2")
+    pending = conn.execute(
+        "SELECT s.id, u.id FROM servers s, users u WHERE s.auto_join = 1 "
+        "AND NOT EXISTS (SELECT 1 FROM server_members_opt_out o WHERE o.server_id = s.id AND o.user_id = u.id) "
+        "AND NOT EXISTS (SELECT 1 FROM server_members m WHERE m.server_id = s.id AND m.user_id = u.id) "
+        "ORDER BY u.id"
+    ).fetchall()
+    for server_id, user_id in pending:
+        add_server_member(conn, server_id, user_id)
     conn.commit()
     conn.close()
 
 def join_auto_servers(conn, user_id: int):
-    conn.execute(
-        "INSERT OR IGNORE INTO server_members (server_id, user_id) SELECT id, ? FROM servers WHERE auto_join = 1",
-        (user_id,),
-    )
+    return [add_server_member(conn, sid, user_id) for (sid,) in
+            conn.execute("SELECT id FROM servers WHERE auto_join = 1").fetchall()]
+
+
+def welcome_room(server_id: str) -> str:
+    return f"{server_id}-welcome"
+
+
+def repair_legacy_welcome_channels(conn):
+    # Older clients could create the welcome channel as text while join events were stored separately.
+    for (server_id,) in conn.execute("SELECT id FROM servers").fetchall():
+        target = welcome_room(server_id)
+        if conn.execute("SELECT 1 FROM channels WHERE room = ?", (target,)).fetchone():
+            continue
+        if not conn.execute("SELECT 1 FROM messages WHERE room = ? AND sys = 'member-joined'", (target,)).fetchone():
+            continue
+        candidates = conn.execute(
+            "SELECT id, room FROM channels WHERE server_id = ? AND kind = 'text' AND base = 0 "
+            "AND slug = name AND name IN ('приветствия', 'добро-пожаловать', 'welcome')",
+            (server_id,),
+        ).fetchall()
+        if len(candidates) != 1:
+            continue
+        channel = candidates[0]
+        old_room = channel["room"]
+        conn.execute("UPDATE messages SET room = ? WHERE room = ?", (target, old_room))
+        conn.execute("UPDATE chat_read_log SET room = ? WHERE room = ?", (target, old_room))
+        conn.execute(
+            "INSERT INTO chat_reads (user_id, room, last_id) SELECT user_id, ?, last_id FROM chat_reads WHERE room = ? "
+            "ON CONFLICT(user_id, room) DO UPDATE SET last_id = MAX(chat_reads.last_id, excluded.last_id)",
+            (target, old_room),
+        )
+        conn.execute("DELETE FROM chat_reads WHERE room = ?", (old_room,))
+        conn.execute("UPDATE channels SET room = ?, name = '' WHERE id = ?", (target, channel["id"]))
+
+
+def restore_legacy_welcome_data(conn):
+    rows = conn.execute(
+        "SELECT j.id AS join_id, j.username, w.id AS welcome_id, w.content FROM messages j "
+        "JOIN messages w ON w.id = j.id + 1 AND w.room = j.room AND w.sys = 'server-welcome' "
+        "WHERE j.sys = 'member-joined' AND j.welcome_data IS NULL AND w.welcome_data IS NULL"
+    ).fetchall()
+    for row in rows:
+        handle = "@" + ".".join(row["username"].split())
+        match = re.fullmatch(r"Добро пожаловать на (.+), " + re.escape(handle) + r"! Теперь нас (\d+)\.", row["content"])
+        if not match:
+            continue
+        server, count = match.groups()
+        parts = [
+            {"type": "text", "text": "Добро пожаловать на "}, {"type": "bold", "text": server},
+            {"type": "text", "text": ", "}, {"type": "mention", "text": handle, "user": row["username"]},
+            {"type": "text", "text": "! Теперь нас "}, {"type": "bold", "text": count}, {"type": "text", "text": "."},
+        ]
+        conn.execute("UPDATE messages SET welcome_data = ? WHERE id = ?", (json.dumps({"count": int(count)}), row["join_id"]))
+        conn.execute("UPDATE messages SET welcome_data = ? WHERE id = ?", (json.dumps({"parts": parts}, ensure_ascii=False), row["welcome_id"]))
+
+
+def add_server_member(conn, server_id: str, user_id: int):
+    added = conn.execute(
+        "INSERT OR IGNORE INTO server_members (server_id, user_id) VALUES (?, ?)", (server_id, user_id)
+    ).rowcount
+    conn.execute("DELETE FROM server_members_opt_out WHERE server_id = ? AND user_id = ?", (server_id, user_id))
+    if not added:
+        return None
+    room = welcome_room(server_id)
+    user = conn.execute("SELECT username, display_name FROM users WHERE id = ?", (user_id,)).fetchone()
+    server = conn.execute("SELECT name, welcome_template FROM servers WHERE id = ?", (server_id,)).fetchone()
+    count = conn.execute("SELECT COUNT(*) FROM server_members WHERE server_id = ?", (server_id,)).fetchone()[0]
+    values = {"username": "@" + ".".join(user["username"].split()), "server": server["name"], "count": str(count)}
+    insert = "INSERT INTO messages (room, username, content, sys, welcome_data) VALUES (?, ?, ?, ?, ?)"
+    joined = conn.execute(insert, (room, user["username"], user["display_name"], "member-joined", json.dumps({"count": count}))).lastrowid
+    template = server["welcome_template"].strip()
+    if not template:
+        return (joined,)
+    parts = []
+    for i, part in enumerate(re.split(r"{(username|server|count)}", template)):
+        if not part:
+            continue
+        if i % 2:
+            item = {"type": "mention" if part == "username" else "bold", "text": values[part]}
+            if part == "username":
+                item["user"] = user["username"]
+            parts.append(item)
+        else:
+            parts.append({"type": "text", "text": part})
+    greeting = "".join(part["text"] for part in parts)
+    welcomed = conn.execute(insert, (room, "", greeting, "server-welcome", json.dumps({"parts": parts}, ensure_ascii=False))).lastrowid
+    return joined, welcomed
+
+
+def remove_server_member(conn, server, user_id: int) -> bool:
+    server_id = server["id"]
+    if server["auto_join"]:
+        conn.execute(
+            "INSERT OR IGNORE INTO server_members_opt_out (server_id, user_id) VALUES (?, ?)", (server_id, user_id)
+        )
+    return bool(conn.execute(
+        "DELETE FROM server_members WHERE server_id = ? AND user_id = ?", (server_id, user_id)
+    ).rowcount)
 
 
 def member_server(conn, user_id: int, server_id: str):

@@ -138,6 +138,10 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+@media (pointer: coarse) {
+  html { overflow: hidden; overscroll-behavior: none; }
+  html #root { position: fixed; inset: 0; }
+}
 html[data-keyboard]:not([data-keyboard-dialog]) #root {
   position: fixed; inset: var(--keyboard-top) 0 auto; height: var(--keyboard-height);
 }
@@ -375,6 +379,7 @@ input, textarea { font: inherit; color: inherit; }
 .you-tag { font-size: 11px; color: var(--text-muted); font-weight: 400; }
 
 .chat { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--bg-chat); }
+.chat.welcome-chat:not(:has(> .composer)) { --composer-h: 0px; }
 .chat.transparent { background: var(--bg-chat-glass); }
 .chat::before {
   content: ''; position: absolute; inset: 0; pointer-events: none; opacity: var(--wallpaper-opacity);
@@ -503,6 +508,12 @@ input, textarea { font: inherit; color: inherit; }
 .kv { display: grid; gap: 12px; }
 .kv .overline { margin-bottom: 2px; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.voice-shortcut-row h4 { margin: 0; }
+.voice-shortcut-row .hint { margin: 4px 0 0; color: var(--danger); }
+.voice-shortcuts > div > .hint { margin-bottom: 0; }
+.voice-shortcut-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.voice-shortcut-bind { min-width: 144px; }
+.voice-shortcut-bind:is(.recording, :focus-visible) { outline: none; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 220px)); gap: 12px; }
 .theme-card { border-radius: 21px; padding: 10px; border: 1px solid var(--border-default); text-align: left; }
@@ -1275,9 +1286,9 @@ html[data-theme='light']:not([data-glass='on']) :is(.roles-panel, .perms-panel) 
 
 /* Any later sibling: the scroll button and the floating date can sit between the list and the composer. */
 .chat-scroll:has(~ .composer:not(form, .select-bar)) { margin-bottom: -48px; padding-bottom: 72px; }
-.chat-scroll:has(~ form.composer) { margin-bottom: 0; padding-bottom: 0; }
+.chat-scroll:has(~ form.composer) { margin-bottom: calc(-1 * var(--composer-h, 0px)); padding-bottom: 0; }
 .chat-scroll:has(~ form.composer)::after {
-  content: ''; flex: 0 0 24px; margin-top: -10px; pointer-events: none;
+  content: ''; flex: 0 0 calc(var(--composer-h, 0px) + 24px); margin-top: -10px; pointer-events: none;
 }
 .composer { z-index: 2; }
 .composer::before,
@@ -2410,12 +2421,12 @@ html[data-keyboard] .member-card.sheet {
 :root {
   --composer-shade: linear-gradient(to bottom,
     color-mix(in srgb, var(--bg-chat) 0%, transparent),
-    color-mix(in srgb, var(--bg-chat) 70%, transparent) 45%,
-    color-mix(in srgb, var(--bg-chat) 96%, transparent));
+    color-mix(in srgb, var(--bg-chat) 30%, transparent) 45%,
+    color-mix(in srgb, var(--bg-chat) 60%, transparent));
   --desktop-composer-shade: linear-gradient(to bottom, color-mix(in srgb, var(--bg-chat) 0%, transparent), color-mix(in srgb, var(--bg-chat) 38%, transparent) 45%, color-mix(in srgb, var(--bg-chat) 66%, transparent));
 }
 [data-theme='light'] {
-  --composer-shade: linear-gradient(to bottom, #0a1a2e00, #0a1a2e1a 30%, #0a1a2e47 60%, #0a1a2e8c);
+  --composer-shade: linear-gradient(to bottom, #0a1a2e00, #0a1a2e12 40%, #0a1a2e40);
   --desktop-composer-shade: linear-gradient(to bottom, #0a1a2e00, #0a1a2e0f 40%, #0a1a2e2e);
 }
 
@@ -4349,8 +4360,40 @@ html[data-theme='light'] .account-head .acc-head-list { border-top-color: #0a1a2
 .m-app .ch-set-head { flex-direction: column; align-items: stretch; }
 .m-app .ch-set-actions { justify-content: stretch; flex-wrap: nowrap; }
 .m-app .ch-set-actions .btn { flex: 1; }
-.seg.ch-kind { display: flex; }
-.seg.ch-kind button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.dialog:has(> .create-channel-form) { grid-template-columns: minmax(0, 1fr); }
+.dialog:has(.create-channel-form .ch-kind > button:nth-of-type(3)) { width: min(520px, 100%); }
+.create-channel-form, .create-channel-form .acc-input { grid-template-columns: minmax(0, 1fr); }
+.ch-name-input .input, .acc-input .input.ch-category-name { border-radius: 23px; }
+.channel-settings-form { grid-template-columns: minmax(0, 1fr); }
+.dialog:has(> .channel-settings-form) { grid-template-columns: minmax(0, 1fr); max-height: calc(100dvh - 32px); overflow-y: auto; }
+.channel-settings-form .acc-input { grid-template-columns: minmax(0, 1fr); }
+.welcome-variables { display: flex; flex-wrap: wrap; gap: 6px; }
+.welcome-variable { padding: 5px 10px; background: color-mix(in srgb, var(--accent-cyan) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent-cyan) 38%, transparent); color: var(--accent-cyan-text); font-size: 12px; cursor: grab; user-select: none; }
+.welcome-variable:active { cursor: grabbing; }
+.acc-input .input.welcome-editor { height: auto; min-height: 84px; max-height: 220px; overflow-y: auto; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
+.welcome-editor .welcome-token { display: inline-block; padding: 1px 5px; border-radius: 6px; font-size: 0; line-height: 1.25; vertical-align: baseline; }
+.welcome-editor .welcome-token::before { content: attr(data-label); font-size: 14px; }
+.welcome-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.welcome-preview-chat { border-radius: 16px; overflow: hidden; }
+.welcome-preview-chat .chat-scroll { flex: none; padding: 14px; }
+.welcome-preview .welcome-preview-message { margin: 0; max-width: 100%; }
+.welcome-preview .msg .bubble { min-width: 0; }
+.join-message-card { display: flex; flex-direction: column; align-items: center; gap: 5px; width: min(100%, 340px); padding: 18px 16px; border: 1px solid transparent; border-radius: 18px; background: linear-gradient(var(--bubble-other), var(--bubble-other)) padding-box, var(--bubble-edge) border-box; box-shadow: inset 0 1px 0 #ffffff14, inset 0 12px 16px -14px #ffffff1a; color: var(--text-primary); text-align: center; overflow-wrap: anywhere; }
+[data-theme='light'] .join-message-card { background: var(--bubble-l-bg) padding-box, var(--bubble-edge-l-grad) border-box; box-shadow: var(--bubble-l-sheen), 0 1px 6px #1a335012; }
+.chat-scroll > .sys-row:has(> .join-message-card) { margin-block: 10px; }
+.chat-scroll > .sys-row:has(> .join-message-card):has(+ .welcome-message) { margin-bottom: -1px; }
+.join-message-card > .avatar { flex: none; margin-bottom: 6px; }
+.join-message-title { font-size: 15px; line-height: 20px; }
+.join-message-handle, .join-message-count { font-size: 12px; color: var(--text-muted); }
+.seg.ch-kind { display: flex; min-width: 0; }
+.seg.ch-kind button { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding-inline: 8px; }
+.seg.ch-kind button > svg { flex: none; }
+@media (max-width: 500px) {
+  .seg.ch-kind:has(> button:nth-of-type(3)) button {
+    flex-direction: column; height: 56px; gap: 4px; padding-inline: 2px; font-size: 12px; line-height: 15px;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+}
 .ch-kind-hint { display: grid; }
 .ch-kind-hint > span { grid-area: 1 / 1; }
 .ch-kind-hint > [aria-hidden='true'] { visibility: hidden; }
@@ -4595,6 +4638,8 @@ html:not([data-glows='on']) .backdrop .bd-glow { opacity: 0; }
 .m-stage > .m-full-voice.m-over { z-index: 8; }
 .m-stage > .m-widget-call { z-index: 8; }
 .m-stage > .m-widget-call + .m-full-info { z-index: 9; }
+.m-stage > .m-full-chat.m-direct-enter { z-index: 52; }
+.m-stage:has(> .m-direct-enter) > :is(.m-slide, .m-under, .member-card.sheet, .member-sheet-backdrop) { pointer-events: none; }
 
 .m-servers { padding: 4px var(--m-content-gutter) 0; gap: 4px; }
 .m-servers .m-servers-row { gap: var(--m-content-gutter); }
@@ -4880,8 +4925,11 @@ html { -webkit-tap-highlight-color: transparent; }
   .rail-tip:not(.rail-menu) { display: none; }
   .m-item:is(:active, :focus, :focus-visible), .m-menu-item:is(:active, :focus), .channel:is(:active, :focus) { outline: none; }
 }
-html[data-theme][data-glass] .tabbar.glass { background: color-mix(in srgb, #0b1b30 24%, transparent) !important; backdrop-filter: none !important; }
-html[data-theme='light'][data-glass] .tabbar.glass { background: #ffffff70 !important; }
+html[data-theme][data-glass='off'] .tabbar.glass { background: var(--bg-elevated) !important; backdrop-filter: none !important; }
+html[data-theme][data-glass='on'] .tabbar.glass { background: var(--g3-bg) !important; backdrop-filter: var(--g3-blur) !important; }
+html[data-theme][data-glass='on'] .m-app[data-call-widget] .tabbar.glass {
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent) !important; backdrop-filter: none !important;
+}
 
 .m-connecting { display: inline-flex; align-items: center; gap: 7px; color: var(--text-secondary); }
 .m-connecting .conn-spin { width: 12px; height: 12px; border-width: 1.6px; }
@@ -5158,7 +5206,7 @@ html[data-vt] .backdrop .bd-layer.m, html[data-vt] .backdrop .bd-layer.m > svg {
 @keyframes sheet-up-to { from { transform: translateY(100%); } to { transform: translateY(var(--sheet-y)); } }
 
 /* A screen covered by settings is hidden; settings kept under a voice screen opened from the widget (.m-below) cover nothing. */
-.m-stage:not([data-swipe]):not([data-swiped]) > .m-full:has(~ .m-settings.m-slide:not(.out):not(.m-below)) {
+.m-stage:not([data-swipe]):not([data-swiped]) > .m-full:not(.m-direct-enter):has(~ .m-settings.m-slide:not(.out):not(.m-below)) {
   visibility: hidden; transition: visibility 0s linear .24s;
 }
 .m-stage:not([data-swipe]):not([data-swiped]) > .m-full.with-direct-call:has(~ .account-over-call:not(.out):not(.m-below)) {
@@ -5227,6 +5275,7 @@ html[data-vt] .backdrop .bd-layer.m, html[data-vt] .backdrop .bd-layer.m > svg {
 }
 .cp-item.loading video { opacity: .45; }
 .phv-video { background: #000; width: auto; height: auto; }
+.phv-video-host { display: contents; }
 
 .msg-link { color: var(--accent-cyan-text); text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 2px; word-break: break-all; }
 .msg.mine .msg-link { color: #fff; }
@@ -5605,7 +5654,7 @@ form.composer .field:has(.send-btn.show) { padding-inline-end: calc((var(--compo
 
 /* Chat info on the phone is a screen of its own over the chat, with the same header handover as stacked settings. */
 .m-full.ci-full.m-full-info { z-index: 7; }
-.m-full-chat:has(~ .m-full-info.m-slide:not(.out)) > .m-head > * { clip-path: inset(0 100% 0 0); pointer-events: none; }
+.m-full-chat:not(.m-direct-enter):has(~ .m-full-info.m-slide:not(.out)) > .m-head > * { clip-path: inset(0 100% 0 0); pointer-events: none; }
 .m-full-chat ~ .m-full-info.m-slide.out > .m-head > .pill-btn { visibility: hidden; }
 .m-full-chat ~ .m-full-info.m-slide.out > .m-head > .title-pill { background: none !important; border-color: transparent !important; box-shadow: none !important; backdrop-filter: none !important; }
 .m-full-chat:has(~ .m-full-info.m-slide.out) > .m-head > .pill-btn,
@@ -5907,7 +5956,7 @@ html[data-theme] :is(.status-chip, .btn-secondary, .mc-btn:not(.primary), .ci-ac
 }
 html[data-theme] .status-chip:hover:not(#_) { background: var(--ring-fill-on); }
 html[data-theme] .status-chip.on:not(#_) { background: var(--ring-fill-on); color: var(--text-primary); }
-html[data-theme] :is(.status-chip.on, .ci-action.on, .status-chip:focus-visible, .ci-action:focus-visible, .btn-secondary:focus-visible, .mc-btn:not(.primary):focus-visible):not(#_)::after {
+html[data-theme] :is(.status-chip.on, .ci-action.on, .status-chip:focus-visible, .ci-action:focus-visible, .btn-secondary:focus-visible, .voice-shortcut-bind.recording, .mc-btn:not(.primary):focus-visible):not(#_)::after {
   background: var(--sel-ring); padding: 2px;
 }
 
@@ -5992,7 +6041,7 @@ html[data-theme] :is(.status-chip, .btn-secondary, .mc-btn:not(.primary), .ci-ac
 html[data-theme] .pm-close:has(+ .banner.has-img):not(#_)::after { box-shadow: inset 0 0 0 1px #ffffff4d; }
 /* Focus and selection: a solid 2px ring, no fade. */
 :root:not([data-theme='light']) .composer .field:focus-within:not(#_)::after { padding: 0; background: none; box-shadow: inset 0 0 0 2px var(--border-focus); -webkit-mask: none; mask: none; }
-html[data-theme] :is(.status-chip.on, .ci-action.on, .status-chip:focus-visible, .ci-action:focus-visible, .btn-secondary:focus-visible, .mc-btn:not(.primary):focus-visible, .pm-close:focus-visible):not(#_)::after {
+html[data-theme] :is(.status-chip.on, .ci-action.on, .status-chip:focus-visible, .ci-action:focus-visible, .btn-secondary:focus-visible, .voice-shortcut-bind.recording, .mc-btn:not(.primary):focus-visible, .pm-close:focus-visible):not(#_)::after {
   padding: 0; background: none; box-shadow: inset 0 0 0 2px var(--sel-ring); -webkit-mask: none; mask: none;
 }
 html[data-theme][data-glass='on'] .member-card:not(#_) { box-shadow: inset 0 0 0 1px var(--g-edge), var(--g3-shadow); }
@@ -6003,7 +6052,7 @@ html[data-theme][data-glass='on'] .member-card:not(#_) { box-shadow: inset 0 0 0
 html[data-theme] .ci-action.ci-action:not(#_)::after { inset: 0; }
 .member-card.sheet[style*='--sheet-y'] { will-change: transform, scale; }
 /* screens moved by a swipe stay on their own layers for the gesture (transform only: will-change on opacity would change how glass inside blurs) */
-.m-stage[data-swipe] > .m-slide[data-swiping], .m-stage[data-swipe] > .m-slide[data-swiping] > .m-head,
+.m-stage:is([data-swipe], [data-swiped]) .m-slide[data-swiping], .m-stage:is([data-swipe], [data-swiped]) .m-slide[data-swiping] > .m-head,
 .m-stage[data-swipe='back'] > .m-under.dim:not(.tabbar), .m-stage[data-swipe='tab'] > .m-under:not(.tabbar) { will-change: transform; }
 /* a file dragged over the chat: the whole chat is the drop target */
 .chat[data-drop]:not(#_)::after {
@@ -6111,21 +6160,17 @@ html .m-call-wrap.shut .m-call-box > .m-call {
    It is blue like primary: it confirms in a dialog that a red button already opened, the intent is set. */
 .btn-hold {
   position: relative; isolation: isolate; overflow: hidden; border: 0; cursor: pointer;
-  color: #fff; background: var(--btn-fill); box-shadow: inset 0 1px 0 #ffffff33;
+  color: #fff; background: linear-gradient(#ffffff38, #ffffff38) left center / var(--hold-progress, 0%) 100% no-repeat var(--btn-fill);
+  box-shadow: inset 0 1px 0 #ffffff33;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none;
 }
 .btn-hold:disabled:not(.done) { opacity: .5; cursor: default; }
-.btn-hold.delete-chat-confirm { background: var(--danger); }
+.btn-hold.delete-chat-confirm { background-color: var(--danger); }
 .delete-chat-label { display: inline-grid; justify-items: start; }
 .delete-chat-label > span { grid-area: 1 / 1; white-space: nowrap; transition: opacity .16s ease; }
 .delete-chat-label > [aria-hidden='true'] { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .delete-chat-label > span { transition: none; } }
 .delete-chat-scope { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.btn-hold .hold-fill {
-  position: absolute; inset: 0; z-index: -2; pointer-events: none; background: #ffffff38;
-  transform: scaleX(0); transform-origin: left center; transition: transform .55s cubic-bezier(.2, .8, .2, 1);
-}
-.btn-hold.holding .hold-fill { transform: none; transition: transform var(--hold-ms, 1.2s) linear; }
 /* The trash lid (first two paths of the icon) opens on press and shuts when the hold fires. */
 .btn-trash svg > path:nth-child(-n + 2),
 .btn-hold svg > path:nth-child(-n + 2) { transform-box: view-box; transform-origin: 4px 7px; transition: transform .28s cubic-bezier(.3, 1.4, .5, 1); }
@@ -6426,7 +6471,7 @@ html[data-theme='dark'][data-glass] .msg .server-invite-link .server-overview-ca
 .server-edit-form > .acc-actions-end { margin-bottom: 0; }
 
 /* Interactive media keeps the shape of its content. Joined controls share one outer pill. */
-:is(button, [role='button'], .btn):not(.server-icon, .rail-home, .ci-tile, .ph-tile, .tile, .ch-add, .direct-peer, .theme-card, .pm-server-go, .main-head-title, .cb-text, .msg-reply, .settings-nav .nav-item, .m-settings-row > .m-item, .seg > button, .server-invite-button-group > .btn) {
+:is(button, [role='button'], .btn):not(.server-icon, .rail-home, .ci-tile, .ph-tile, .tile, .ch-add, .direct-peer, .theme-card, .pm-server-go, .main-head-title, .cb-text, .msg-reply, .join-message-card, .settings-nav .nav-item, .m-settings-row > .m-item, .seg > button, .server-invite-button-group > .btn) {
   border-radius: 999px !important;
 }
 
@@ -6470,8 +6515,11 @@ html[data-theme='dark'][data-glass] .msg .server-invite-link .server-overview-ca
   flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; padding: 4px var(--m-content-gutter) 0;
 }
 .direct-mobile-list > .direct-panel {
-  flex: 1; width: 100%; min-width: 0; min-height: 0; overflow-y: auto; border-radius: var(--m-panel-radius);
+  flex: 1; width: 100%; min-width: 0; min-height: 0; overflow: hidden; border-radius: var(--m-panel-radius);
 }
+.direct-mobile-list > .direct-panel > :not(.direct-list) { flex-shrink: 0; }
+.direct-mobile-list .direct-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.direct-mobile-list .direct-list:empty { flex: 0 0 auto; }
 .direct-mobile-head { display: flex; align-items: center; gap: 8px; padding-inline-end: 12px; }
 .direct-mobile-head > .m-tab-title { flex: 1; }
 .direct-panel { --direct-gutter: 12px; --direct-label-inset: 10px; }
@@ -6658,6 +6706,14 @@ form.composer > .field:has(> .composer-text) {
 form.composer > .field:has(> .composer-text):not(.has-bar) {
   height: auto; min-height: var(--composer-control-height);
   padding-block: var(--composer-field-padding);
+}
+html[data-theme][data-glass] form.composer > .field {
+  background: color-mix(in srgb, #0b1b30 58%, transparent) !important;
+  backdrop-filter: var(--composer-glass-blur) saturate(1.4) !important;
+}
+html[data-theme='light'][data-glass] form.composer > .field {
+  background: #ffffff99 !important;
+  backdrop-filter: var(--composer-glass-blur) saturate(1.6) !important;
 }
 :is(.m-app, .direct-standalone:has(> .m-head)) form.composer > .field:has(> .composer-text):not(.has-bar) {
   height: auto; min-height: var(--composer-control-height);

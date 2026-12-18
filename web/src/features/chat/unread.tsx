@@ -1,6 +1,6 @@
 import type { AppState } from '../../app/useAppState';
-import { handleOf } from '../../shared/model';
-import { mentionsMe } from './mentions';
+import { handleOf, isUnreadMessage, type ChatMessage } from '../../shared/model';
+import { messageMentionsMe } from './mentions';
 import { NEW_MESSAGE, type NewMessage } from './useChat';
 import { t } from '../../shared/i18n';
 
@@ -44,13 +44,13 @@ export function roomUnread(app: AppState, chat: AppState['lobby'] | null, room: 
   return s ? { n: s.count, at: s.mentions } : { n, at };
 }
 
-export function unreadMentions(messages: { id: string | number; user: string; sys?: string | null; content?: string | null }[], readId: number, me: string) {
+export function unreadMentions(messages: Pick<ChatMessage, 'id' | 'user' | 'sys' | 'content' | 'welcomeData'>[], readId: number, me: string) {
   const tag = handleOf(me);
   let n = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (Number(m.id) <= readId) break;
-    if (!m.sys && m.user !== me && mentionsMe(m.content || '', tag)) n++;
+    if (isUnreadMessage(m, me) && messageMentionsMe(m, tag, me)) n++;
   }
   return n;
 }
@@ -60,7 +60,7 @@ export function unreadCount(messages: { id: string | number; user: string; sys?:
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (Number(m.id) <= readId) break;
-    if ((!m.sys || m.sys === 'pin') && m.user !== me) n++;
+    if (isUnreadMessage(m, me)) n++;
   }
   return n;
 }

@@ -12,6 +12,7 @@ import { ServerNicknamesContext } from '../features/members/Nick';
 import { ServerNicknameDialog } from '../features/members/ServerNickname';
 import { MessageAlerts } from '../features/notifications/notifications';
 import { ProfileHost } from '../features/profile/profile';
+import { useVoiceShortcuts } from '../features/voice/voiceShortcuts';
 import { AcceptServerInvite, CreateServerDialog } from '../features/servers/ServerInvites';
 import { OPEN_SERVER_INVITE } from '../features/servers/inviteLink';
 import { Desktop } from '../layout/desktop/Desktop';
@@ -36,7 +37,7 @@ function WithoutServers({ app, mobile, children }: { app: ReturnType<typeof useA
   return <SettingsScreen title={userSectionTitle(section)} overline={t('Настройки пользователя')}
     nav={USER_NAV} section={section} active={userNavOf(section)} onSection={setSection} onClose={() => setSection(null)}>
     {mobile && <MobileIncomingCall />}
-    <UserSettingsBody app={app} section={section} onSection={setSection} />
+    <UserSettingsBody app={app} section={section} desktop={!mobile} onSection={setSection} />
   </SettingsScreen>;
 }
 
@@ -53,6 +54,7 @@ function Shell(props: {
 }) {
   const app = useAppState(props.me, props.servers, props.setMe, props.logout, props.theme, props.themePref, props.setTheme, props.initialMembers);
   const mobile = useIsMobile();
+  useVoiceShortcuts(app.voice, !mobile);
   // A language switch re-renders everything below in place, so every label is read again.
   const [, setShownLang] = useState(lang);
   useEffect(() => onLang(() => flushSync(() => setShownLang(lang))), []);

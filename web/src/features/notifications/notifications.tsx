@@ -5,9 +5,9 @@ import type { AppState } from '../../app/useAppState';
 import { playSound } from '../../shared/audio/sounds';
 import { Icon } from '../../shared/icons';
 import { displayNameOf } from '../../shared/api';
-import { firstPhotoUrl, handleOf, previewText } from '../../shared/model';
+import { firstPhotoUrl, handleOf, previewText, isUnreadMessage, serverBackground, type ChatMessage } from '../../shared/model';
 import { Avatar } from '../../shared/ui/Avatar';
-import { mentionsMe } from '../chat/mentions';
+import { messageMentionsMe } from '../chat/mentions';
 import { dropSpot } from '../chat/MessageList';
 import { serverUnreadCount } from '../chat/unread';
 import { DisplayName } from '../members/Nick';
@@ -67,7 +67,7 @@ export function useTitleCount(n: number) {
   }, [n]);
 }
 
-type Alert = { key: string; user: string; text: string; where: string; path: string; mention: boolean; photo?: string | null };
+type Alert = { key: string; user: string; text: string; where: string; path: string; mention: boolean; photo?: string | null; serverAuthor?: ChatMessage['serverAuthor'] };
 const SHOW_MS = 6000;
 const MAX = 3;
 
@@ -90,25 +90,27 @@ export function MessageAlerts({ app }: { app: AppState }) {
       if (seen.current.has(id)) return;
       seen.current.add(id);
       if (seen.current.size > 500) seen.current = new Set([...seen.current].slice(-200));
-      if ((m.sys && m.sys !== 'pin') || m.user === app.name || isWatching(room)) return;
+      if (!isUnreadMessage(m, app.name) || isWatching(room)) return;
       const server = app.servers.find((x) => x.channels.some((c) => c.room === room));
       const channel = server?.channels.find((c) => c.room === room);
       const direct = room.startsWith('dm-');
-      if (!direct && (!server || !channel)) return;
+      const welcomeAuthor = m.serverAuthor?.id && m.serverAuthor.channelId ? m.serverAuthor : undefined;
+      if (!direct && (!server || !channel) && !welcomeAuthor) return;
       if (channel?.kind === 'voice' && (app.voice.state !== 'connected' || app.voice.server !== server?.id || app.voice.channel !== room)) return;
-      const mention = !direct && mentionsMe(m.content || '', handleOf(app.name));
-      if (!mention && (isMuted(room) || (server && isMuted(serverMuteKey(server.id))))) return;
+      const mention = !direct && messageMentionsMe(m, handleOf(app.name), app.name);
+      const serverId = server?.id ?? welcomeAuthor?.id;
+      if (!mention && (isMuted(room) || (serverId && isMuted(serverMuteKey(serverId))))) return;
       playSound(mention ? 'mention' : 'message');
       const where = channel && server
         ? (channel.kind === 'voice' ? t('Чат «{0}»', { 0: channel.name }) : `#${channel.name}`) + ' · ' + server.name
-        : t('Личные сообщения');
-      const path = channel && server ? paths.channel(server.id, channel.id, channel.kind === 'voice') : paths.chats();
+        : welcomeAuthor ? '#' + (welcomeAuthor.channelName || t('Добро пожаловать')) + ' · ' + welcomeAuthor.name : t('Личные сообщения');
+      const path = channel && server ? paths.channel(server.id, channel.id, channel.kind === 'voice') : welcomeAuthor ? paths.channel(welcomeAuthor.id!, welcomeAuthor.channelId!) : paths.chats();
       const pinned = m.reply && 'content' in m.reply ? (m.reply.content || '').trim() : '';
-      const text = m.sys === 'pin' ? t('Закрепил(а): {0}', { 0: pinned || t('сообщение') }) : previewText(m).trim() || t('Вложение');
+      const text = m.sys === 'member-joined' ? t('{0} вступил(а) на сервер', { 0: m.content }) : m.sys === 'pin' ? t('Закрепил(а): {0}', { 0: pinned || t('сообщение') }) : previewText(m).trim() || t('Вложение');
       const photo = m.sys === 'pin' ? (m.reply && 'photo' in m.reply ? m.reply.photo : null) : firstPhotoUrl(m.attachments);
-      titleAlert(`${displayNameOf(m.user)}: ${text}`);
+      titleAlert(`${m.serverAuthor?.name ?? displayNameOf(m.user)}: ${text}`);
       setAlerts((a) =>
-        [...a.filter((x) => x.key !== room), { key: room, user: m.user, text, where, path, mention, photo }].slice(-MAX),
+        [...a.filter((x) => x.key !== room), { key: room, user: m.user, text, where, path, mention, photo, serverAuthor: m.serverAuthor }].slice(-MAX),
       );
     };
     window.addEventListener(NEW_MESSAGE, onNew);
@@ -156,11 +158,11 @@ function AlertCard({ al, onOpen, onClose }: { al: Alert; onOpen: () => void; onC
       onMouseLeave={() => (hover.current = false)}
       onAnimationEnd={(e) => e.animationName === 'msg-alert-out' && onClose()}
     >
-      <Avatar name={al.user} size={36} />
+      {al.serverAuthor ? <span className="avatar" style={{ width: 36, height: 36, background: serverBackground(al.serverAuthor) }}>{!al.serverAuthor.avatar && al.serverAuthor.short}</span> : <Avatar name={al.user} size={36} />}
       <div className="msg-alert-body">
         <div className="msg-alert-top">
           <b>
-            <DisplayName name={al.user} global={al.key.startsWith('dm-')} />
+            {al.serverAuthor?.name ?? <DisplayName name={al.user} global={al.key.startsWith('dm-')} />}
           </b>
           <span>{al.where}</span>
         </div>

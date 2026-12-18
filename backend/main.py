@@ -1,8 +1,10 @@
+import asyncio
 import base64
 import hashlib
 import os
 import re
 import urllib.parse
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import uvicorn
@@ -12,9 +14,10 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from backend.accounts.routes import router as accounts_router
+from backend.admin.routes import legacy_router as legacy_admin_router, router as admin_router
 from backend.chat.direct import router as direct_router
 from backend.chat.routes import router as chat_router
-from backend.media.attachments import router as attachments_router
+from backend.media.attachments import retry_media_deletions, router as attachments_router
 from backend.media.link_previews import router as link_previews_router
 from backend.servers.channels import router as channels_router
 from backend.servers.invites import router as invites_router
@@ -32,9 +35,22 @@ init_auth_db()
 init_servers_db()
 init_channel_layout()
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    cleanup = asyncio.create_task(retry_media_deletions())
+    try:
+        yield
+    finally:
+        cleanup.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup
+
+
+app = FastAPI(lifespan=lifespan)
 for router in (
     accounts_router,
+    admin_router,
+    legacy_admin_router,
     attachments_router,
     voice_router,
     chat_router,

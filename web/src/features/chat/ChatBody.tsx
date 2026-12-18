@@ -6,7 +6,8 @@ import { Icon, type IconName } from '../../shared/icons';
 import { haptic } from '../../shared/haptic';
 import { easeOut } from '../../shared/scroll';
 import { Avatar } from '../../shared/ui/Avatar';
-import { firstPhotoUrl, previewText, REACTIONS, serverBackground, type Channel, type ChatMessage } from '../../shared/model';
+import { liftPointerDown, springNavigate, springPointerDown } from '../../shared/ui/press';
+import { isUnreadMessage, firstPhotoUrl, previewText, REACTIONS, serverBackground, type Channel, type ChatMessage } from '../../shared/model';
 import { DisplayName } from '../members/Nick';
 import { openProfile } from '../profile/profile';
 import { useOpenChat } from '../notifications/notifications';
@@ -550,7 +551,8 @@ let jumpDone = 0;
 export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader }: {
   app: AppState; chat: Chat; channel: Channel; compact?: boolean; directPeer?: string; splitHeader?: ReactNode;
 }) {
-  const cls = 'chat' + (app.glassChat ? ' transparent' : '');
+  const welcome = !!channel.welcome || (!directPeer && channel.room === `${app.server.id}-welcome`);
+  const cls = 'chat' + (app.glassChat ? ' transparent' : '') + (welcome ? ' welcome-chat' : '');
   const title = directPeer ? channel.name : channel.kind === 'voice' ? t('чат «{0}»', { 0: channel.name }) : `#${channel.name}`;
   const me = app.name;
   const mentionPeople = useMemo(() => directPeer ? undefined : app.members.map((m) => m.username).filter((n) => n !== me), [app.members, directPeer, me]);
@@ -747,7 +749,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
 
   const { chats: directChats, open: openDirect } = useDirectChats();
   const targets = app.servers.flatMap((s) =>
-    s.channels.map((c) => ({
+    s.channels.filter((c) => !c.welcome).map((c) => ({
       room: c.room,
       server: s,
       channel: c,
@@ -833,7 +835,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
   // Taken from fresh history only: a cached list or stale read mark put the line in the wrong place.
   if (mark?.room !== channel.room && chat.room === channel.room && chat.synced) {
     newAfter = chat.myRead;
-    const line = chat.messages.some((m) => !m.sys && m.user !== me && Number(m.id) > chat.myRead);
+    const line = chat.messages.some((m) => isUnreadMessage(m, me) && Number(m.id) > chat.myRead);
     if (line && !newAfter) newAfter = -1;
     setMark({ room: channel.room, id: newAfter, line });
   } else if (mark && mark.room === channel.room && !mark.line && Number(lastId) > mark.id) {
@@ -966,11 +968,12 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
           ) : (
             <>
               <b>{chat.connected || chat.known ? t('Добро пожаловать в {0}', { 0: title }) : t('Подключаемся к чату…')}</b>
-              {(chat.connected || chat.known) && t('Сообщений пока нет. Напишите первым')}
+              {(chat.connected || chat.known) && (welcome ? t('Здесь будут появляться новые участники сервера') : t('Сообщений пока нет. Напишите первым'))}
             </>
           )
         }
         onMenu={(m, x, y, row, lift) => {
+          if (welcome) return;
           const img = document.elementFromPoint(x, y)?.closest('img');
           const urls = (m.attachments ?? []).filter((a) => !a.video && !a.file).map((a) => a.url);
           const hit = img ? urls.find((u) => img.src.endsWith(u) || img.src === u) : undefined;
@@ -978,8 +981,8 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
           if (photo && touchDevice()) prefetchPhoto(photo);
           setMenu({ m, x, y, row, lift, photo });
         }}
-        onReply={startReply}
-        onReact={(m, e) => !m.sys && chat.react(m.id, e)}
+        onReply={welcome ? undefined : startReply}
+        onReact={welcome ? undefined : (m, e) => !m.sys && chat.react(m.id, e)}
         selecting={!!selected}
         selected={selected ?? undefined}
         onToggle={toggle}
@@ -1000,7 +1003,8 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
       />}
       {selected ? (
         <ChatModeBar>
-          <button type="button" className="round" title={t('Отменить выделение')} onClick={() => setSelected(null)}>
+          <button type="button" className="round" title={t('Отменить выделение')} onPointerDown={(e) => springPointerDown(e, e.currentTarget)}
+            onClick={(e) => springNavigate(e, () => setSelected(null))}>
             <Icon name="close" />
           </button>
           <div className="field sb-field">
@@ -1021,10 +1025,13 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
         </ChatModeBar>
       ) : searching ? (
         <ChatModeBar>
-          <button type="button" className="round" title={t('К чату')} aria-label={t('К чату')} onClick={() => setSearch(null)}>
+          <button type="button" className="round" title={t('К чату')} aria-label={t('К чату')} onPointerDown={(e) => springPointerDown(e, e.currentTarget)}
+            onClick={(e) => springNavigate(e, () => setSearch(null))}>
             <Icon name="close" />
           </button>
-          <div className="field sb-field chat-search-field">
+          <div className="field sb-field chat-search-field" onPointerDown={(e) => {
+            if (!(e.target as Element).closest('button')) liftPointerDown(e, e.currentTarget);
+          }}>
             <Icon name="search" className="sb-pin" size={18} />
             <input autoFocus value={search.query} placeholder={t('Поиск по чату')} aria-label={t('Поиск по чату')}
               maxLength={100} enterKeyHint="search" onChange={(e) => setSearch({ room: channel.room, query: e.target.value })}
@@ -1040,7 +1047,8 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
         </ChatModeBar>
       ) : pinnedView ? (
         <ChatModeBar>
-          <button type="button" className="round" title={t('К чату')} aria-label={t('К чату')} onClick={() => chat.setView('all')}>
+          <button type="button" className="round" title={t('К чату')} aria-label={t('К чату')} onPointerDown={(e) => springPointerDown(e, e.currentTarget)}
+            onClick={(e) => springNavigate(e, () => chat.setView('all'))}>
             <Icon name="close" />
           </button>
           <div className="field sb-field">
@@ -1048,7 +1056,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
             <span className="sb-count">{t('Закреплённые · ')}{chat.pinned.length}</span>
           </div>
         </ChatModeBar>
-      ) : (
+      ) : welcome ? null : (
         <Composer
           animateReturn={returningToComposer}
           placeholder={compact ? t('Сообщение') : t('Написать в {0}', { 0: title })}

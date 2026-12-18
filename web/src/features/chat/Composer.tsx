@@ -6,6 +6,7 @@ import { Avatar } from '../../shared/ui/Avatar';
 import { DisplayName } from '../members/Nick';
 import { MENTION_EVENT } from './mentions';
 import { t } from '../../shared/i18n';
+import { liftPointerDown, springPointerDown, springPress } from '../../shared/ui/press';
 
 export function syncComposerHeight(el: HTMLElement) {
   const box = el.parentElement;
@@ -341,7 +342,11 @@ export function Composer({
         className="round"
         title={allowPhotos ? t('Прикрепить фото, видео или файл') : t('Вложения нельзя добавить при правке')}
         disabled={!allowPhotos || photos.length >= MAX_PHOTOS}
-        onClick={() => fileRef.current?.click()}
+        onPointerDown={(e) => springPointerDown(e, e.currentTarget)}
+        onClick={(e) => {
+          if (e.detail === 0) springPress(e.currentTarget);
+          fileRef.current?.click();
+        }}
       >
         <Icon name="attach" />
       </button>
@@ -389,7 +394,11 @@ export function Composer({
           ))}
         </div>
       )}
-      <div className={'field' + (bar || shownPhotos.length ? ' has-bar' : '')}>
+      <div className={'field' + (bar || shownPhotos.length ? ' has-bar' : '')}
+        onPointerDown={(e) => {
+          if (disabled || (e.target as Element).closest('button, .composer-bar, .composer-photos')) return;
+          liftPointerDown(e, e.currentTarget);
+        }}>
         {bar}
         {shownPhotos.length > 0 && (
           <div className="composer-photos" ref={strip}>

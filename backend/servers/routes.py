@@ -1,8 +1,7 @@
-import asyncio
 import re
 import secrets
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 
@@ -16,7 +15,7 @@ from backend.accounts.auth import (
     unauthorized,
     upload_url,
 )
-from backend.core.database import SERVER_GRADIENTS, db, member_server
+from backend.core.database import SERVER_GRADIENTS, add_server_member, db, member_server, remove_server_member, welcome_room
 from backend.core.http import json_body
 from backend.chat.messages import delete_room_data
 from backend.chat.presence import hub
@@ -50,7 +49,7 @@ def server_json(conn, srv) -> dict:
         (srv["id"], srv["id"]),
     ).fetchall()
     channels = conn.execute(
-        "SELECT c.slug, c.name, c.kind, c.room, c.category_id, c.base FROM channels c "
+        "SELECT c.server_id, c.slug, c.name, c.kind, c.room, c.category_id, c.base FROM channels c "
         "LEFT JOIN categories g ON g.id = c.category_id WHERE c.server_id = ? "
         "ORDER BY c.category_id IS NOT NULL, g.position, g.id, c.position, c.id",
         (srv["id"],),
@@ -59,6 +58,8 @@ def server_json(conn, srv) -> dict:
         "id": srv["id"],
         **server_card_json(srv),
         "ownerId": srv["owner_id"],
+        "welcomeTemplate": srv["welcome_template"],
+        "memberCount": conn.execute("SELECT COUNT(*) FROM server_members WHERE server_id = ?", (srv["id"],)).fetchone()[0],
         "categories": [{"id": g["id"], "name": g["name"], "base": g["base"]} for g in categories],
         "channels": [channel_json(c) for c in channels],
         "rootOrder": [r["key"] for r in roots],
@@ -145,7 +146,7 @@ def ensure_server_layout(conn, server_id: str):
         if conn.execute("SELECT 1 FROM channels WHERE server_id = ? AND kind = ? AND base = 1", (server_id, kind)).fetchone():
             continue
         first = conn.execute(
-            "SELECT id, name FROM channels WHERE server_id = ? AND kind = ? ORDER BY position, id LIMIT 1", (server_id, kind)
+            "SELECT id, name FROM channels WHERE server_id = ? AND kind = ? AND room != ? ORDER BY position, id LIMIT 1", (server_id, kind, welcome_room(server_id))
         ).fetchone()
         if first:
             name = "" if first["name"] == old_default else first["name"]
@@ -184,6 +185,7 @@ def channel_json(c) -> dict:
         "id": c["slug"],
         "name": c["name"],
         "kind": c["kind"],
+        "welcome": c["room"] == welcome_room(c["server_id"]),
         "room": c["room"],
         "category": c["category_id"],
         "base": bool(c["base"]),
@@ -220,6 +222,32 @@ def clean_server_name(value) -> str:
     return name if 1 <= len(name) <= 48 else ""
 
 
+def create_server_data(conn, sid: str, name: str, chosen: str, is_private: bool,
+                       owner_id: int | None = None, auto_join: bool = False, avatar_name: str | None = None):
+    exist = conn.execute("SELECT 1 FROM channels WHERE server_id = ?", (sid,)).fetchone()
+    if exist:
+        raise HTTPException(status_code=409, detail="Id сервера уже занят")
+    position = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM servers").fetchone()[0]
+    gradient = SERVER_GRADIENTS[int(chosen)] if chosen in {str(i) for i in range(len(SERVER_GRADIENTS))} else SERVER_GRADIENTS[position % len(SERVER_GRADIENTS)]
+
+    conn.execute(
+        "INSERT INTO servers (id, short, name, gradient, voice_room, auto_join, position, avatar, owner_id, private, welcome_template) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
+        (sid, name[:2].upper(), name, gradient, new_room(sid), auto_join, position, avatar_name, owner_id, is_private),
+    )
+    if auto_join:
+        for (uid,) in conn.execute("SELECT id FROM users ORDER BY id").fetchall():
+            add_server_member(conn, sid, uid)
+    if owner_id is not None:
+        add_server_member(conn, sid, owner_id)
+    ensure_server_layout(conn, sid)
+    conn.execute(
+        "INSERT INTO channels (server_id, slug, name, kind, room, position, root_position) VALUES (?, 'welcome', '', 'text', ?, -1, -1)",
+        (sid, welcome_room(sid)),
+    )
+    return conn.execute("SELECT * FROM servers WHERE id = ?", (sid,)).fetchone()
+
+
 @router.post("/api/servers", status_code=201)
 async def server_create(request: Request):
     user = current_user(request)
@@ -254,16 +282,7 @@ async def server_create(request: Request):
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            position = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM servers").fetchone()[0]
-            gradient = SERVER_GRADIENTS[int(chosen)] if chosen in {str(i) for i in range(len(SERVER_GRADIENTS))} else SERVER_GRADIENTS[position % len(SERVER_GRADIENTS)]
-            conn.execute(
-                "INSERT INTO servers (id, short, name, gradient, voice_room, auto_join, position, avatar, owner_id, private) "
-                "VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
-                (sid, name[:2].upper(), name, gradient, new_room(sid), position, avatar_name, user["id"], is_private),
-            )
-            conn.execute("INSERT INTO server_members (server_id, user_id) VALUES (?, ?)", (sid, user["id"]))
-            ensure_server_layout(conn, sid)
-            srv = member_server(conn, user["id"], sid)
+            srv = create_server_data(conn, sid, name, chosen, is_private, owner_id=user["id"], avatar_name=avatar_name)
             result = server_json(conn, srv)
             if avatar_name:
                 (UPLOADS_DIR / "servers" / avatar_name).write_bytes(avatar)
@@ -355,6 +374,59 @@ async def server_update(server_id: str, request: Request):
     return {"server": result}
 
 
+def delete_server_data(conn, server_id: str):
+    channels = conn.execute("SELECT room, lk_room FROM channels WHERE server_id = ?", (server_id,)).fetchall()
+    members = {row[0] for row in conn.execute(
+        "SELECT u.username FROM users u JOIN server_members m ON m.user_id = u.id WHERE m.server_id = ?", (server_id,)
+    )}
+    orphans = []
+    deleted = 0
+    for room in {channel["room"] for channel in channels} | {welcome_room(server_id)}:
+        ids, keys = delete_room_data(conn, room)
+        deleted += len(ids)
+        orphans.extend(keys)
+    conn.execute(
+        "INSERT OR IGNORE INTO deleted_server_invites SELECT token_hash FROM server_invites WHERE server_id = ?", (server_id,)
+    )
+    conn.execute("DELETE FROM server_invites WHERE server_id = ?", (server_id,))
+    conn.execute("DELETE FROM channels WHERE server_id = ?", (server_id,))
+    conn.execute("DELETE FROM categories WHERE server_id = ?", (server_id,))
+    conn.execute("DELETE FROM server_members WHERE server_id = ?", (server_id,))
+    conn.execute("DELETE FROM server_members_opt_out WHERE server_id = ?", (server_id,))
+    conn.execute("INSERT OR IGNORE INTO deleted_servers (server_id) VALUES (?)", (server_id,))
+    conn.execute("DELETE FROM servers WHERE id = ?", (server_id,))
+    return channels, members, deleted, orphans
+
+
+async def close_channel_connections(channel):
+    for ws, _ in list(hub.rooms.get(channel["room"], [])):
+        try:
+            await ws.close(code=4404)
+        except Exception:
+            pass
+    if channel["lk_room"]:
+        await close_voice_room(channel["lk_room"])
+
+
+async def close_member_connections(username: str, rooms: list[str]):
+    for room in rooms:
+        for ws, name in list(hub.rooms.get(room, [])):
+            if name == username:
+                await hub.leave(ws, room)
+                try:
+                    await ws.close(code=4404)
+                except Exception:
+                    pass
+
+
+async def finish_server_delete(srv, channels, members):
+    await hub.send_users(members, {"type": "server-deleted", "serverId": srv["id"]})
+    for channel in channels:
+        await close_channel_connections(channel)
+    remove_upload("servers", srv["avatar"])
+    remove_upload("servers", srv["banner"])
+
+
 @router.delete("/api/servers/{server_id}")
 async def server_delete(server_id: str, request: Request):
     user = current_user(request)
@@ -362,7 +434,6 @@ async def server_delete(server_id: str, request: Request):
         return unauthorized()
     name = (await json_body(request)).get("name")
     conn = db()
-    orphans = []
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -371,36 +442,11 @@ async def server_delete(server_id: str, request: Request):
                 return JSONResponse({"error": "Удалить сервер может только владелец"}, status_code=403)
             if not isinstance(name, str) or name.strip() != srv["name"]:
                 return JSONResponse({"error": "Название сервера не совпадает"}, status_code=400)
-            channels = conn.execute("SELECT room, lk_room FROM channels WHERE server_id = ?", (server_id,)).fetchall()
-            for channel in channels:
-                _, keys = delete_room_data(conn, channel["room"])
-                orphans.extend(keys)
-            conn.execute(
-                "INSERT OR IGNORE INTO deleted_server_invites SELECT token_hash FROM server_invites WHERE server_id = ?",
-                (server_id,),
-            )
-            conn.execute("DELETE FROM server_invites WHERE server_id = ?", (server_id,))
-            conn.execute("DELETE FROM channels WHERE server_id = ?", (server_id,))
-            conn.execute("DELETE FROM categories WHERE server_id = ?", (server_id,))
-            conn.execute("DELETE FROM server_members WHERE server_id = ?", (server_id,))
-            conn.execute("DELETE FROM server_members_opt_out WHERE server_id = ?", (server_id,))
-            conn.execute("INSERT OR IGNORE INTO deleted_servers (server_id) VALUES (?)", (server_id,))
-            conn.execute("DELETE FROM servers WHERE id = ?", (server_id,))
+            channels, members, _, orphans = delete_server_data(conn, server_id)
     finally:
         conn.close()
-    for channel in channels:
-        room = channel["room"]
-        await hub.send(room, {"type": "server-deleted", "serverId": server_id})
-        for ws, _ in list(hub.rooms.get(room, [])):
-            try:
-                await ws.close(code=4404)
-            except Exception:
-                pass
-        if channel["lk_room"]:
-            await close_voice_room(channel["lk_room"])
-    remove_upload("servers", srv["avatar"])
-    remove_upload("servers", srv["banner"])
-    await asyncio.to_thread(purge_s3_keys, orphans)
+    purge_s3_keys(orphans)
+    await finish_server_delete(srv, channels, members)
     return {"ok": True}
 
 @router.delete("/api/servers/{server_id}/membership")
@@ -417,22 +463,11 @@ async def server_leave(server_id: str, request: Request):
                 return {"ok": True}
             if srv["owner_id"] == user["id"]:
                 return JSONResponse({"error": "Владелец не может выйти с сервера"}, status_code=403)
-            if srv["auto_join"]:
-                conn.execute(
-                    "INSERT OR IGNORE INTO server_members_opt_out (server_id, user_id) VALUES (?, ?)",
-                    (server_id, user["id"]),
-                )
-            conn.execute("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", (server_id, user["id"]))
+            remove_server_member(conn, srv, user["id"])
             rooms = [r["room"] for r in conn.execute("SELECT room FROM channels WHERE server_id = ?", (server_id,))]
     finally:
         conn.close()
-    for room in rooms:
-        for ws, name in list(hub.rooms.get(room, [])):
-            if name == user["username"]:
-                try:
-                    await ws.close(code=4404)
-                except Exception:
-                    pass
+    await close_member_connections(user["username"], rooms)
     return {"ok": True}
 
 

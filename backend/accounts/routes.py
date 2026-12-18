@@ -26,6 +26,7 @@ from backend.accounts.auth import (
     unauthorized,
     user_by_token,
 )
+from backend.chat.presence import publish_welcome
 from backend.core.database import db, join_auto_servers
 from backend.core.http import json_body
 from backend.chat.messages import delete_room_data
@@ -67,10 +68,12 @@ async def auth_register(request: Request):
         (email, username, display, hash_password(password)),
     )
     user_id = cur.lastrowid
-    join_auto_servers(conn, user_id)
+    welcomes = join_auto_servers(conn, user_id)
     conn.commit()
     row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     conn.close()
+    for ids in welcomes:
+        await publish_welcome(ids)
     return set_session_cookie(JSONResponse({"user": me_user(row)}), new_session(user_id), request)
 
 

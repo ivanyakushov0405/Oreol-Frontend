@@ -152,7 +152,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
           </button>
         }
       >
-        <UserSettingsBody app={app} section={overlay.section} onSection={(s) => setOverlay({ kind: 'user', section: s })} />
+        <UserSettingsBody app={app} section={overlay.section} desktop onSection={(s) => setOverlay({ kind: 'user', section: s })} />
       </SettingsScreen>
     );
   }
@@ -250,7 +250,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
       ) : (
         <main className={'main glass' + (isVoice ? ' main-voice' : '')}>
           <div className="main-head">
-            <TitleButton icon={isVoice ? 'voice' : 'chats'} open={info?.side === false} disabled={isVoice} onClick={() => setInfo(info ? null : { side: false })}>
+            <TitleButton icon={isVoice ? 'voice' : channel.welcome ? 'user-plus' : 'chats'} open={info?.side === false} disabled={isVoice || !!channel.welcome} onClick={() => setInfo(info ? null : { side: false })}>
               <div className="title">{channel.name}</div>
               <div className="sub">
                 {isVoice ? (
@@ -293,7 +293,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
           ) : (
             <ChatBody app={app} chat={chat} channel={channel} />
           )}
-          {info && !info.side && !isVoice && (
+          {info && !info.side && !isVoice && !channel.welcome && (
             <ChatInfo key={channel.room} app={app} chat={chat} channel={channel} onClose={() => setInfo(null)} />
           )}
         </main>
