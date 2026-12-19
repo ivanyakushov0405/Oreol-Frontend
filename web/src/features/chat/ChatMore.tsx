@@ -20,11 +20,11 @@ export function ChatMoreItems({ app, chat, channel, mobile, close, onPinned, onS
     );
   };
   return <>
-    {(mobile || voiceSidebar) && <button role="menuitem" className="m-menu-item" onClick={() => { close(); onPinned?.(); chat.setView(voiceSidebar && chat.view === 'pinned' ? 'all' : 'pinned'); }}>
+    {!channel.welcome && (mobile || voiceSidebar) && <button role="menuitem" className="m-menu-item" onClick={() => { close(); onPinned?.(); chat.setView(voiceSidebar && chat.view === 'pinned' ? 'all' : 'pinned'); }}>
       <Icon name="pin" /><span>{voiceSidebar && chat.view === 'pinned' ? t('Вернуться к чату') : t('Закреплённые')}</span>
       {chat.pinned.length > 0 && <span className="m-menu-count">{chat.pinned.length}</span>}
     </button>}
-    {onSearch && <button role="menuitem" className="m-menu-item" onClick={() => { close(); onSearch(); }}>
+    {!channel.welcome && onSearch && <button role="menuitem" className="m-menu-item" onClick={() => { close(); onSearch(); }}>
       <Icon name="search" /><span>{t('Поиск')}</span>
     </button>}
     {!channel.room.startsWith('dm-') && <button role="menuitem" className="m-menu-item" onClick={copy}>

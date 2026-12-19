@@ -1,3 +1,5 @@
+import { stopNativeMomentum } from '../scroll';
+
 const EDITABLE = 'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type]), input:is([type="text"], [type="search"], [type="email"], [type="password"], [type="tel"], [type="url"], [type="number"])';
 const CHAT_EDITOR = '.chat .composer';
 const VIEWPORT_SETTLE_MS = 110;
@@ -12,13 +14,12 @@ export function bindKeyboardViewport() {
   let chatKeyboard = false;
   let layoutHeight = window.innerHeight;
   let layoutWidth = window.innerWidth;
-  let appliedChatHeight: number | undefined;
-  let pendingHeight: { value: number; since: number } | null = null;
+  let appliedChatBottom: number | undefined;
+  let pendingBottom: { value: number; since: number } | null = null;
   let settleTimer = 0;
-  let stoppedScroll: HTMLElement | null = null;
 
-  const resetPendingHeight = () => {
-    pendingHeight = null;
+  const resetPendingBottom = () => {
+    pendingBottom = null;
     window.clearTimeout(settleTimer);
   };
 
@@ -26,34 +27,18 @@ export function bindKeyboardViewport() {
     if (touch.matches && chatKeyboard && (window.scrollY || window.scrollX)) window.scrollTo(0, 0);
   };
 
-  const stopChatMomentum = (field: HTMLElement) => {
-    const scroll = field.closest('.chat')?.querySelector<HTMLElement>(':scope > .chat-scroll');
-    if (!scroll || stoppedScroll === scroll || scroll.scrollHeight <= scroll.clientHeight) return;
-    // Drop WebKit's native deceleration before focusing the keyboard, without changing the message position.
-    const top = scroll.scrollTop;
-    const atEnd = scroll.scrollHeight - scroll.clientHeight - top <= 2;
-    const overflow = scroll.style.overflowY;
-    stoppedScroll = scroll;
-    scroll.style.overflowY = 'hidden';
-    scroll.scrollTop = top;
-    requestAnimationFrame(() => {
-      scroll.style.overflowY = overflow;
-      if (scroll.isConnected) scroll.scrollTop = atEnd ? Math.max(0, scroll.scrollHeight - scroll.clientHeight) : top;
-      if (stoppedScroll === scroll) stoppedScroll = null;
-    });
-  };
-
   const prepareChatFocus = (field: Element | null) => {
     if (!touch.matches || !(field instanceof HTMLElement) || !field.matches(EDITABLE) || !field.closest(CHAT_EDITOR)) return;
     if (!chatKeyboard && !root.hasAttribute('data-keyboard')) layoutHeight = Math.max(window.innerHeight, viewport.height);
     chatKeyboard = true;
-    stopChatMomentum(field);
+    const scroll = field.closest('.chat')?.querySelector<HTMLElement>(':scope > .chat-scroll');
+    if (scroll) stopNativeMomentum(scroll);
     resetPageScroll();
   };
 
-  const writeViewport = (height: number) => {
+  const writeViewport = (height: number, offset: number) => {
     const size = `${Math.round(height)}px`;
-    const top = `${Math.round(viewport.offsetTop)}px`;
+    const top = `${Math.round(offset)}px`;
     if (root.style.getPropertyValue('--keyboard-height') !== size) root.style.setProperty('--keyboard-height', size);
     if (root.style.getPropertyValue('--keyboard-top') !== top) root.style.setProperty('--keyboard-top', top);
   };
@@ -66,20 +51,25 @@ export function bindKeyboardViewport() {
     if (window.innerWidth !== layoutWidth) {
       layoutWidth = window.innerWidth;
       layoutHeight = window.innerHeight;
-      appliedChatHeight = undefined;
-      resetPendingHeight();
+      appliedChatBottom = undefined;
+      resetPendingBottom();
     }
+    if (chatKeyboard) resetPageScroll();
     const baseline = chatKeyboard && editing ? Math.max(layoutHeight, window.innerHeight) : window.innerHeight;
+    const offset = viewport.offsetTop;
+    // Safari can pan on focus before the keyboard starts taking up space.
+    // Keep the chat rooted at the layout top and size it to the visible bottom edge.
+    const bottom = viewport.height + Math.max(0, offset);
     const keyboard = touch.matches && viewport.scale === 1 &&
-      baseline - viewport.height > 80 && (editing || root.hasAttribute('data-keyboard'));
+      baseline - (chatKeyboard ? bottom : viewport.height) > 80 && (editing || root.hasAttribute('data-keyboard'));
 
     if (!keyboard) {
       if (!editing) {
         layoutHeight = window.innerHeight;
         chatKeyboard = false;
       }
-      appliedChatHeight = undefined;
-      resetPendingHeight();
+      appliedChatBottom = undefined;
+      resetPendingBottom();
       if (!root.hasAttribute('data-keyboard')) return;
       delete root.dataset.keyboard;
       delete root.dataset.keyboardDialog;
@@ -89,40 +79,31 @@ export function bindKeyboardViewport() {
       return;
     }
 
-    let height = viewport.height;
     if (chatKeyboard) {
-      resetPageScroll();
-      // During an automatic focus pan Safari can briefly report a viewport shortened twice.
-      // A sharp additional contraction must persist before it can resize the whole chat.
-      const contraction = appliedChatHeight === undefined ? height < baseline * .5 : height < appliedChatHeight - 64;
-      const panned = appliedChatHeight !== undefined && contraction && viewport.offsetTop > 8 &&
-        Math.abs(height + viewport.offsetTop - appliedChatHeight) < 24;
-      if (panned) {
-        // The lost height is the pan offset, not a second keyboard resize.
-        resetPendingHeight();
-        height = appliedChatHeight!;
-      } else if (contraction) {
+      // Wait out sharp, transient changes to the keyboard edge itself.
+      const contraction = appliedChatBottom === undefined ? bottom < baseline * .5 : bottom < appliedChatBottom - 64;
+      if (contraction) {
         const now = performance.now();
-        if (!pendingHeight || Math.abs(pendingHeight.value - height) > 2) pendingHeight = { value: height, since: now };
-        const remaining = VIEWPORT_SETTLE_MS - (now - pendingHeight.since);
+        if (!pendingBottom || Math.abs(pendingBottom.value - bottom) > 2) pendingBottom = { value: bottom, since: now };
+        const remaining = VIEWPORT_SETTLE_MS - (now - pendingBottom.since);
         if (remaining > 0) {
           window.clearTimeout(settleTimer);
           settleTimer = window.setTimeout(schedule, remaining);
-          if (appliedChatHeight === undefined) return;
-          height = appliedChatHeight;
+          if (appliedChatBottom === undefined) return;
         } else {
-          resetPendingHeight();
-          appliedChatHeight = height;
+          resetPendingBottom();
+          appliedChatBottom = bottom;
         }
       } else {
-        resetPendingHeight();
-        appliedChatHeight = height;
+        resetPendingBottom();
+        appliedChatBottom = bottom;
       }
+      writeViewport(appliedChatBottom, 0);
     } else {
-      appliedChatHeight = undefined;
-      resetPendingHeight();
+      appliedChatBottom = undefined;
+      resetPendingBottom();
+      writeViewport(viewport.height, offset);
     }
-    writeViewport(height);
     root.dataset.keyboard = '';
     if (editing) keyboardDialog = field.closest('.dialog');
     root.toggleAttribute('data-keyboard-dialog', keyboardDialog?.isConnected ?? false);

@@ -15,7 +15,7 @@ __pycache__/
 .idea/
 node_modules/
 web/dist/
+graphify-out/
 legacyuploads/
 uploads
 legacy/
-backend/admin/README.md

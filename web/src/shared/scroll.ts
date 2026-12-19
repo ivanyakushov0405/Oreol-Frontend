@@ -12,6 +12,31 @@ export function easeOut(t: number) {
 }
 
 const running = new WeakMap<HTMLElement, () => void>();
+const stoppingMomentum = new WeakMap<HTMLElement, Promise<void>>();
+
+/** Drops native touch deceleration while preserving the visible scroll position. */
+export function stopNativeMomentum(el: HTMLElement): Promise<void> | undefined {
+  const pending = stoppingMomentum.get(el);
+  if (pending) return pending;
+  if (el.scrollHeight <= el.clientHeight) return;
+
+  const top = el.scrollTop;
+  const atEnd = el.scrollHeight - el.clientHeight - top <= 2;
+  const overflow = el.style.overflowY;
+  // WebKit can keep decelerating after a scrollTop write while touch scrolling is enabled.
+  el.style.overflowY = 'hidden';
+  el.scrollTop = top;
+  const stopped = new Promise<void>((resolve) => {
+    requestAnimationFrame(() => {
+      el.style.overflowY = overflow;
+      if (el.isConnected) el.scrollTop = atEnd ? Math.max(0, el.scrollHeight - el.clientHeight) : top;
+      stoppingMomentum.delete(el);
+      resolve();
+    });
+  });
+  stoppingMomentum.set(el, stopped);
+  return stopped;
+}
 
 /** Whether a scrollEase() is moving the element now. */
 export function easing(el: HTMLElement) {

@@ -35,12 +35,19 @@ export function springPointerDown(e: { button: number; isPrimary: boolean }, el:
 }
 
 /** A field grows while the pointer is held, without capturing it from the text input. */
-export function liftPointerDown(e: { button: number; isPrimary: boolean; pointerId: number }, el: Element) {
+export function liftPointerDown(e: PointerEvent, el: Element) {
   if (e.button !== 0 || !e.isPrimary) return;
+  const touch = e.pointerType === 'touch';
+  // Keep the text hit target stationary while the browser handles touch selection and paste.
+  if (touch && e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]')) return;
+  const peak = touch || el.closest('.m-app') ? 1.018 : 1.006;
+  const transformOrigin = 'center center';
   liftedFields.get(el)?.();
   const initial = parseFloat(getComputedStyle(el).scale) || 1;
   presses.get(el)?.cancel();
-  const lift = el.animate([{ scale: initial }, { scale: 1.025 }], { duration: 130, easing: 'ease-out', fill: 'forwards' });
+  const lift = el.animate([{ scale: initial, transformOrigin }, { scale: peak, transformOrigin }], {
+    duration: 130, easing: 'ease-out', fill: 'forwards',
+  });
   presses.set(el, lift);
   const release = () => {
     window.removeEventListener('pointerup', end, true);
@@ -52,7 +59,7 @@ export function liftPointerDown(e: { button: number; isPrimary: boolean; pointer
       if (presses.get(el) !== lift) return;
       lift.cancel();
       if (!el.isConnected) return;
-      presses.set(el, el.animate([{ scale: 1.025 }, { scale: 1 }], {
+      presses.set(el, el.animate([{ scale: peak, transformOrigin }, { scale: 1, transformOrigin }], {
         duration: 360, easing: 'cubic-bezier(.22,.61,.36,1)',
       }));
     }, () => undefined);

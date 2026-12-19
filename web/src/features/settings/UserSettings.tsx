@@ -5,6 +5,7 @@ import { AccountEdit, AccountView } from './AccountSettings';
 import { Toggle } from './Toggle';
 import { CameraSettings, SoundSettings, VoiceDevices } from './VoiceSettings';
 import { VoiceShortcutSettings } from './VoiceShortcutSettings';
+import { IS_MOBILE_DEVICE } from '../voice/useVoice';
 import type { UserSection } from './nav';
 import { lang, setLang, t, type Lang } from '../../shared/i18n';
 
@@ -95,6 +96,7 @@ export function UserSettingsBody({
   desktop?: boolean;
 }) {
   const v = app.voice;
+  const micNeedsCall = IS_MOBILE_DEVICE && v.state !== 'connected';
   switch (section) {
     case 'account':
     case 'profile':
@@ -110,10 +112,10 @@ export function UserSettingsBody({
             <div>
               <h3>{t('Микрофон')}</h3>
               <p className="hint" style={{ margin: 0 }}>
-                {v.state === 'connected' ? t('Вы в «Лобби»') : v.micOn ? t('Включится при входе в голосовой канал') : t('Останется выключенным при входе в канал')}
+                {micNeedsCall ? t('Микрофон можно включить после подключения') : v.state === 'connected' ? t('Вы в «Лобби»') : v.micOn ? t('Включится при входе в голосовой канал') : t('Останется выключенным при входе в канал')}
               </p>
             </div>
-            <Toggle on={v.micOn} onChange={() => v.toggleMic()} />
+            <Toggle on={v.micOn} disabled={micNeedsCall} onChange={() => v.toggleMic()} />
           </div>
           <div className="row-between">
             <div>

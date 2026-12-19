@@ -101,8 +101,8 @@ function goServer(server: Server) {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor, chatActions, notificationAction, direct = fromDirect, callDisabled = false, hideActions }: {
-  app: AppState; name: string; onClose?: () => void; direct?: boolean; chatActions?: React.ReactNode; notificationAction?: React.ReactNode; sheetSince?: string; nicknameEditor?: React.ReactNode; callDisabled?: boolean; hideActions?: boolean;
+export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, nicknameEditor, chatActions, notificationAction, direct = fromDirect, callDisabled = false, hideActions }: {
+  app: AppState; name: string; onClose?: () => void; direct?: boolean; chatActions?: React.ReactNode; notificationAction?: React.ReactNode; sheetSince?: string; serverOwner?: boolean; nicknameEditor?: React.ReactNode; callDisabled?: boolean; hideActions?: boolean;
 }) {
   const profile = useUser(name);
   const me = name === app.name;
@@ -211,7 +211,10 @@ export function ProfileDetails({ app, name, onClose, sheetSince, nicknameEditor,
           <div className="pm-sheet-info-content pm-sheet-compact" ref={compactInfo}>
             <section>
               <div className="mc-over">{t('Роли')}</div>
-              <div className="mc-roles"><span className="mc-role"><i style={{ background: 'var(--role-everyone, #5c7590)' }} />@everyone</span></div>
+              <div className="mc-roles">
+                {serverOwner && <span className="mc-role owner-role">{t('Владелец')}</span>}
+                <span className="mc-role"><i style={{ background: 'var(--role-everyone, #5c7590)' }} />@everyone</span>
+              </div>
             </section>
             {sheetSince && <section>
               <div className="mc-over">{t('На сервере с')}</div>

@@ -8,7 +8,7 @@ import { Avatar } from '../../shared/ui/Avatar';
 import { Nick, useDisplayName } from '../members/Nick';
 import { userMenuProps } from '../members/userMenu';
 import { unreadCount } from './unread';
-import { easing, scrollEase, stopEase } from '../../shared/scroll';
+import { easing, scrollEase, stopEase, stopNativeMomentum } from '../../shared/scroll';
 import { useEdgeSpring } from '../../shared/ui/edgeSpring';
 import { openProfile } from '../profile/profile';
 import { LinkPreview } from './LinkPreview';
@@ -145,9 +145,9 @@ const SKELETON_WIDTHS = [132, 178, 116, 218, 164, 258, 204, 148];
 
 function MessageSkeletons({ direct }: { direct?: boolean }) {
   return SKELETON_WIDTHS.map((width, index) => (
-    <div key={index} className="msg skel-row" aria-hidden="true">
+    <div key={index} className="msg skel-row" style={{ '--skel-bubble-width': `${width}px` } as React.CSSProperties} aria-hidden="true">
       {!direct && <span className="skel-avatar" />}
-      <span className="skel-msg" style={{ width }} />
+      <span className="skel-msg" />
     </div>
   ));
 }
@@ -526,11 +526,20 @@ function MessageListImpl({
   const [dock, setDock] = useState<HTMLElement | null>(null);
   const lastSeen = useRef<number>(0);
   useEffect(() => setDock(ref.current?.parentElement ?? null), []);
-  const toBottom = () => {
+  const toBottom = async () => {
     const el = ref.current;
     if (!el) return;
     // A jump still holding its message in place must let go, or it pulls the list back up.
     stopEase(el);
+    centering.current = holding.current = null;
+    const momentum = matchMedia('(pointer: coarse)').matches ? stopNativeMomentum(el) : undefined;
+    if (momentum) {
+      await momentum;
+      if (ref.current !== el || roomRef.current !== room) return;
+    }
+    // A window change during the jump must not replay the preceding flick.
+    motion.current.top = el.scrollTop;
+    motion.current.t = motion.current.v = 0;
     if (toFirstUnread(el)) return;
     stick.current = true;
     setUnread(0);

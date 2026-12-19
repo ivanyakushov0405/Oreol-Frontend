@@ -39,33 +39,34 @@ const SOUNDS: Record<SoundName, Note[]> = {
 
 let ctx: AudioContext | null = null;
 let sink = '';
+let unlockAttemptAt: number | undefined;
+const UNLOCK_RETRY_MS = 500;
 
-/**
- * After backgrounding, a call or a lock iOS moves the context to "suspended"/"interrupted", and it can only be resumed
- * inside a touch, so it is woken on every gesture and when the tab becomes visible. A closed context (or one that
- * never woke up) is recreated; sounds used to stay silent until reload.
- */
-function wake(recreate = false) {
-  if (!ctx) return;
-  if (ctx.state === 'closed' || (recreate && ctx.state !== 'running')) {
-    void ctx.close().catch(() => undefined);
-    ctx = null;
-    sink = '';
-    return;
-  }
-  if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+function wake() {
+  if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') void ctx.resume().catch(() => undefined);
 }
+
 if (typeof window !== 'undefined') {
-  let stuck = 0;
-  const onGesture = () => {
-    // The context is created inside the first gesture: one made later by an incoming message starts suspended,
-    // and on phones sounds stayed silent until a voice call unlocked audio.
-    if (!ctx) return unlock();
-    if (ctx.state === 'running') return void (stuck = 0);
-    // Two gestures in a row did not help: the context is stuck, create a new one (the next sound opens it).
-    wake(++stuck > 2);
+  const onGesture = (event: Event) => {
+    if (!event.isTrusted || ctx?.state === 'running') return;
+    const now = performance.now();
+    // A stalled resume must not swallow the next gesture. Prime its replacement in the same event.
+    if (ctx && ctx.state !== 'closed' && unlockAttemptAt !== undefined && now - unlockAttemptAt >= UNLOCK_RETRY_MS) {
+      void ctx.close().catch(() => undefined);
+      ctx = null;
+    }
+    const ac = unlock();
+    if (ac && ac.state !== 'running') unlockAttemptAt ??= now;
   };
-  for (const ev of ['pointerdown', 'touchend', 'keydown']) window.addEventListener(ev, onGesture, { capture: true, passive: true });
+  const gestureOptions = { capture: true, passive: true };
+  window.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse') onGesture(event);
+  }, gestureOptions);
+  window.addEventListener('pointerup', (event) => {
+    if (event.pointerType !== 'mouse') onGesture(event);
+  }, gestureOptions);
+  window.addEventListener('touchend', onGesture, gestureOptions);
+  window.addEventListener('keydown', onGesture, gestureOptions);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && wake());
   window.addEventListener('pageshow', () => wake());
 }
@@ -78,14 +79,23 @@ function unlock() {
     src.buffer = ac.createBuffer(1, 1, 22050);
     src.connect(ac.destination);
     src.start(0);
+    return ac;
   } catch {
     /* WebAudio unavailable */
   }
 }
 
 function context() {
-  if (!ctx || ctx.state === 'closed') ctx = new AudioContext();
-  if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+  if (!ctx || ctx.state === 'closed') {
+    const ac = new AudioContext();
+    ctx = ac;
+    sink = '';
+    unlockAttemptAt = undefined;
+    ac.addEventListener('statechange', () => {
+      if (ctx === ac && ac.state === 'running') unlockAttemptAt = undefined;
+    });
+  }
+  wake();
   const want = getAudioPrefs().outputId;
   const c = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
   if (want !== sink && c.setSinkId) {

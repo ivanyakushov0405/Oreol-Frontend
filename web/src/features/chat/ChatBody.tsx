@@ -134,6 +134,7 @@ function MessageMenu({
   row,
   lift,
   readsOf,
+  directRead,
   del,
   items,
   react,
@@ -144,6 +145,7 @@ function MessageMenu({
   row?: HTMLElement;
   lift?: boolean;
   readsOf?: { room: string; id: Id; unread: boolean };
+  directRead?: boolean;
   del?: DeleteAsk;
   items: MenuItem[];
   react?: { mine: string[]; pick: (emoji: string) => void };
@@ -422,6 +424,13 @@ function MessageMenu({
                 <div className="msg-menu-sep" />
               </>
             )}
+            {directRead != null && <>
+              <div className="msg-menu-item mm-read-status">
+                <Icon name={directRead ? 'check-double' : 'check'} size={18} />
+                <span>{directRead ? t('Прочитали') : t('Ещё не прочитано')}</span>
+              </div>
+              <div className="msg-menu-sep" />
+            </>}
             {readsOf && (
               <>
                 <button
@@ -1030,7 +1039,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
             <Icon name="close" />
           </button>
           <div className="field sb-field chat-search-field" onPointerDown={(e) => {
-            if (!(e.target as Element).closest('button')) liftPointerDown(e, e.currentTarget);
+            if (!(e.target as Element).closest('button')) liftPointerDown(e.nativeEvent, e.currentTarget);
           }}>
             <Icon name="search" className="sb-pin" size={18} />
             <input autoFocus value={search.query} placeholder={t('Поиск по чату')} aria-label={t('Поиск по чату')}
@@ -1101,7 +1110,8 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
               setSelected(null);
             },
           }}
-          readsOf={menu.m.sys ? undefined : {
+          directRead={directPeer && !menu.m.sys && menu.m.user === me ? Number(menu.m.id) <= readUpTo : undefined}
+          readsOf={directPeer || menu.m.sys ? undefined : {
             room: channel.room, id: menu.m.id,
             unread: menu.m.user === me && Number(menu.m.id) > readUpTo,
           }}

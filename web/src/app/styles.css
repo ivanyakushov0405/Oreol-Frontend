@@ -3339,7 +3339,7 @@ button.m-call-text .where :is(.ch, .sv) { white-space: inherit; }
 .m-slide:not(.m-quiet) .chat > .composer > :last-child { animation-delay: .17s; }
 .m-slide.out .chat > .composer > * { animation: composer-sink .18s cubic-bezier(.4, 0, 1, 1) forwards !important; }
 
-html.boot *:not(.backdrop *), html.boot *:not(.backdrop *)::before, html.boot *:not(.backdrop *)::after {
+html.boot *:not(.backdrop *, .skel-avatar, .skel-msg), html.boot *:not(.backdrop *)::before, html.boot *:not(.backdrop *, .skel-msg)::after {
   animation-duration: 0s !important; animation-delay: 0s !important; transition: none !important;
 }
 
@@ -5007,6 +5007,7 @@ html[data-theme][data-glass='on'] .m-app[data-call-widget] .tabbar.glass {
 .mm-reads-btn:not(:disabled) svg:first-child { color: var(--accent-cyan-text); }
 .mm-reads-btn:disabled { opacity: .7; cursor: default; }
 .mm-reads-btn .mm-chev { margin-left: auto; }
+.msg-menu-item.mm-read-status { cursor: default; background: none; }
 .mm-page { display: flex; flex-direction: column; transform-origin: 0 0; }
 .mm-page.anim { animation: mm-page-back .24s cubic-bezier(.2, .8, .2, 1); }
 .mm-page-reads.anim { animation-name: mm-page-in; }
@@ -5248,13 +5249,37 @@ html[data-vt] .backdrop .bd-layer.m, html[data-vt] .backdrop .bd-layer.m > svg {
 
 .chat-older { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 8px 0 14px; flex: none; color: var(--text-secondary); }
 .chat-older.chat-wait { margin-top: auto; }
-.skel-row { --tail-fill: var(--fill-soft); animation: skel-pulse 1.4s ease-in-out infinite; }
-.skel-avatar { flex: 0 0 34px; height: 34px; border-radius: 50%; background: var(--tail-fill); }
-.skel-msg { position: relative; min-width: 0; height: 58px; border-radius: 18px 18px 18px 0; background: var(--tail-fill); }
+.msg.skel-row {
+  --tail-fill: var(--bubble-other);
+  --skel-shimmer: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  --skel-shimmer-width: 64px;
+  --skel-avatar-size: 34px;
+  --skel-gap: 12px;
+  --skel-bubble-offset: 0px;
+  width: calc(var(--skel-bubble-width) + var(--skel-bubble-offset));
+  column-gap: var(--skel-gap);
+}
+.skel-row:has(> .skel-avatar) {
+  --skel-bubble-offset: calc(var(--skel-avatar-size) + var(--skel-gap));
+}
+.skel-row > :is(.skel-avatar, .skel-msg), .skel-msg::after {
+  background-color: var(--tail-fill);
+  background-image: linear-gradient(90deg, transparent, var(--skel-shimmer), transparent);
+  background-repeat: no-repeat;
+  background-size: var(--skel-shimmer-width) 100%;
+  animation: skel-sweep 1.6s linear infinite;
+}
+.skel-avatar { flex: 0 0 var(--skel-avatar-size); height: var(--skel-avatar-size); border-radius: 50%; }
+.skel-msg { --skel-part-offset: var(--skel-bubble-offset); flex: 1; position: relative; min-width: 0; height: 58px; border-radius: 18px 18px 18px 0; }
 .skel-row:nth-child(3n + 2) .skel-msg { height: 80px; }
 .skel-msg::after {
   content: ''; position: absolute; right: 100%; bottom: 0; width: 10px; height: 18px;
-  background: inherit; clip-path: path('M10 0C10 8 7.5 14 0 18H10Z');
+  --skel-part-offset: calc(var(--skel-bubble-offset) - 10px);
+  clip-path: path('M10 0C10 8 7.5 14 0 18H10Z');
+}
+@keyframes skel-sweep {
+  from { background-position: calc(-1 * var(--skel-shimmer-width) - var(--skel-part-offset, 0px)) 0; }
+  to { background-position: calc(320px - var(--skel-part-offset, 0px)) 0; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* skeleton placeholders: an opacity pulse only (cheap on phones) */
@@ -5551,24 +5576,23 @@ html[data-theme='light'][data-glass='on'] :is(.member-card, .profile-modal, .ci-
 .m-servers .sidebar-head .srv-name { gap: 2px; }
 
 /* boot skeleton (shared/ui/Skeleton.tsx): the page background with the layout's shapes pulsing in place */
-.skel-desktop .skel-circle { flex: none; width: 48px; height: 48px; border-radius: 50%; }
-.skel-desktop .skel-line { display: block; height: 14px; border-radius: 8px; }
+.skel-desktop { pointer-events: none; }
+.skel-desktop .srv-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.skel-desktop .sidebar .ch-group-inner { margin-left: 14px; padding-left: 10px; }
 .skel-desktop .members-head { display: flex; align-items: center; }
 .skel-desktop .skel-member-avatar { flex: none; width: 34px; height: 34px; border-radius: 50%; }
 .skel-desktop .skel-composer {
-  display: block; flex: none; height: var(--desktop-control-height); border-radius: 999px;
+  display: flex; flex: none; gap: 8px; height: var(--desktop-control-height);
   margin: auto var(--desktop-control-inset) var(--desktop-control-inset);
 }
+.skel-attach { display: grid; place-items: center; flex: 0 0 var(--desktop-control-height); border-radius: 50%; border: 1px solid var(--border-subtle); background: var(--surface-input); color: var(--text-secondary); }
+.skel-composer-field { flex: 1; border-radius: 999px; }
 .skel-mobile { --call-h: 0px; pointer-events: none; }
-.skel-mobile .skel-title { color: transparent; border-radius: 8px; }
-.skel-mobile .rail-scroll > .server-icon:last-child { border-radius: var(--m-rail-icon-radius); scale: 1.07; }
-.skel-mobile :is(.skel-line, .skel-server-name, .skel-category-name, .skel-tab-label) { display: block; border-radius: 999px; }
-.skel-mobile .skel-server-name { width: 86px; height: 18px; }
-.skel-mobile .skel-line { height: 14px; }
-.skel-mobile .skel-category-name { width: 96px; height: 12px; }
+:is(.skel-mobile, .skel-desktop) :is(.skel-line, .skel-server-name, .skel-category-name) { display: block; border-radius: 999px; }
+.skel-server-name { width: 86px; height: 18px; }
+:is(.skel-mobile, .skel-desktop) .skel-line { height: 14px; }
+.skel-category-name { width: 96px; height: 12px; }
 .skel-mobile .skel-tab-avatar { width: 27px; height: 27px; border-radius: 50%; }
-.skel-mobile .skel-tab-label { height: 12px; }
-.skel-mobile svg { opacity: .4; animation: skel-pulse 1.4s ease-in-out infinite; }
 
 /* A screen a back swipe let go of (see swipes.ts): its entry animations stay played. */
 .m-slide[data-settled]:not(.out), .m-slide[data-settled]:not(.out) > .m-head, .m-slide[data-settled]:not(.out) > .m-head > *,

@@ -35,11 +35,11 @@ export function ChatHeaderActions({ app, chat, channel, onSearch, leading, child
   return (
     <div className="actions">
       {leading}
-      <PinnedButton chat={chat} />
+      {!channel.welcome && <PinnedButton chat={chat} />}
       {!room.startsWith('dm-') && <ChatNotificationsAction app={app} room={room} />}
-      <button className="icon-btn chat-search-toggle" title={t('Поиск')} aria-pressed={searchActive} onClick={() => { onSearch(); openChatSearch(room); }}>
+      {!channel.welcome && <button className="icon-btn chat-search-toggle" title={t('Поиск')} aria-pressed={searchActive} onClick={() => { onSearch(); openChatSearch(room); }}>
         <Icon name="search" />
-      </button>
+      </button>}
       {children}
       <ChatMoreButton key={room} app={app} chat={chat} channel={channel} />
     </div>

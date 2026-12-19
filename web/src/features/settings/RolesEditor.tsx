@@ -20,6 +20,7 @@ interface RoleState {
   perms: Record<PermId, boolean>;
 }
 const allPerms = (on: boolean): Record<PermId, boolean> => ({ channels: on, messages: on, kick: on, ban: on, everyone: on });
+const OWNER_ROLE: RoleState = { id: 'owner', get name() { return t('Владелец'); }, color: '#ffb840', perms: allPerms(true) };
 const INITIAL_ROLES: RoleState[] = [
   { id: 'admin', get name() { return t('Админ'); }, color: '#ff5c7a', perms: allPerms(true) },
   { id: 'mod', get name() { return t('Модератор'); }, color: '#00e5ff', perms: { channels: true, messages: true, kick: true, ban: false, everyone: false } },
@@ -46,12 +47,13 @@ function RoleRow({ role, count, on, onClick }: { role: RoleState; count: string;
 export function RolesEditor({ app }: { app: AppState }) {
   const [roles, setRoles] = useState(INITIAL_ROLES);
   const [selected, setSelected] = useState('mod');
-  const role = roles.find((r) => r.id === selected)!;
+  const owner = app.server.ownerId != null ? OWNER_ROLE : null;
+  const role = (selected === 'owner' && owner) || roles.find((r) => r.id === selected) || roles[0];
   const update = (patch: Partial<RoleState>) => setRoles((rs) => rs.map((r) => (r.id === selected ? { ...r, ...patch } : r)));
-  const custom = roles.filter((r) => r.id !== 'everyone');
+  const custom = [...(owner ? [owner] : []), ...roles.filter((r) => r.id !== 'everyone')];
   const everyone = roles.find((r) => r.id === 'everyone')!;
-  const locked = role.id === 'everyone';
-  const countOf = (r: RoleState) => (r.id === 'everyone' ? t('все {0}', { 0: app.members.length }) : t('{0} уч.', { 0: r.id === 'admin' ? 1 : 0 }));
+  const locked = role.id === 'everyone' || role.id === 'owner';
+  const countOf = (r: RoleState) => (r.id === 'everyone' ? t('все {0}', { 0: app.members.length }) : t('{0} уч.', { 0: r.id === 'owner' || r.id === 'admin' ? 1 : 0 }));
 
   return (
     <div className="roles-layout">
@@ -74,7 +76,7 @@ export function RolesEditor({ app }: { app: AppState }) {
         </button>
         <div className="overline roles-overline">{t('По умолчанию')}</div>
         <div className="roles-list">
-          <RoleRow role={everyone} count={countOf(everyone)} on={locked} onClick={() => setSelected('everyone')} />
+          <RoleRow role={everyone} count={countOf(everyone)} on={role.id === 'everyone'} onClick={() => setSelected('everyone')} />
         </div>
       </section>
 
@@ -119,7 +121,7 @@ export function RolesEditor({ app }: { app: AppState }) {
                   <b>{p.title}</b>
                   <span>{p.text}</span>
                 </div>
-                <Toggle on={role.perms[p.id]} onChange={(v) => update({ perms: { ...role.perms, [p.id]: v } })} />
+                <Toggle on={role.perms[p.id]} disabled={role.id === 'owner'} onChange={(v) => update({ perms: { ...role.perms, [p.id]: v } })} />
               </div>
             </Fragment>
           ))}

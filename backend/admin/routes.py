@@ -75,8 +75,26 @@ class ServerMemberTarget(UserTarget):
     server_id: str
 
 
-def find_user(conn, username: str):
-    user = conn.execute("SELECT id, username FROM users WHERE username = ?", (username.strip().removeprefix("@"),)).fetchone()
+def find_user(conn, target: UserTarget | str):
+    if isinstance(target, UserTarget):
+        if target.user_id is not None:
+            user = conn.execute(
+                "SELECT id, username FROM users WHERE id = ?",
+                (target.user_id,)
+            ).fetchone()
+        else:
+            clean_username = target.username.strip().removeprefix("@")
+            user = conn.execute(
+                "SELECT id, username FROM users WHERE username = ?",
+                (clean_username,)
+            ).fetchone()
+    else:
+        clean_username = target.strip().removeprefix("@")
+        user = conn.execute(
+            "SELECT id, username FROM users WHERE username = ?",
+            (clean_username,)
+        ).fetchone()
+
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
     return user
@@ -111,12 +129,12 @@ async def media_result(keys):
 def users_list(username: str | None = None):
     with closing(db()) as conn:
         if username:
-            row = conn.execute("SELECT id, username, phone, email FROM users WHERE username = ?",(username,),).fetchone()
+            row = conn.execute("SELECT id, username, phone, email, display_name FROM users WHERE username = ?",(username,),).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Пользователь не найден")
             return {"user": dict(row)}
 
-        return {"users": [dict(row) for row in conn.execute("SELECT id, username, phone, email FROM users ORDER BY id")]}
+        return {"users": [dict(row) for row in conn.execute("SELECT id, username, phone, email, display_name FROM users ORDER BY id")]}
 
 
 ALLOWED_INCLUDES = {"all", "info", "categories", "channels", "members"}

@@ -397,7 +397,7 @@ export function Composer({
       <div className={'field' + (bar || shownPhotos.length ? ' has-bar' : '')}
         onPointerDown={(e) => {
           if (disabled || (e.target as Element).closest('button, .composer-bar, .composer-photos')) return;
-          liftPointerDown(e, e.currentTarget);
+          liftPointerDown(e.nativeEvent, e.currentTarget);
         }}>
         {bar}
         {shownPhotos.length > 0 && (

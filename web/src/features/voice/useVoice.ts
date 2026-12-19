@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { VideoPresets, ConnectionQuality, DisconnectReason, Participant, RemoteTrack, Room, RoomEvent, Track, type LocalAudioTrack, type LocalTrackPublication, type LocalVideoTrack, type RemoteAudioTrack, type RemoteTrackPublication } from 'livekit-client';
+import { VideoPresets, ConnectionQuality, createLocalAudioTrack, DisconnectReason, Participant, RemoteTrack, Room, RoomEvent, Track, type LocalAudioTrack, type LocalTrackPublication, type LocalVideoTrack, type RemoteAudioTrack, type RemoteTrackPublication } from 'livekit-client';
 
 import { getAudioPrefs, subscribeAudioPrefs } from '../../shared/audio/audioPrefs';
 import { playSound } from '../../shared/audio/sounds';
@@ -105,15 +105,16 @@ function snapshot(room: Room, localDeafened: boolean, micStarting: boolean): Voi
 }
 
 const MIC_OPTIONS = { autoGainControl: true, noiseSuppression: true, echoCancellation: true, channelCount: 1 } as const;
-const micOptions = () => {
+const micOptions = (preferDevice = false) => {
   const id = getAudioPrefs().inputId;
-  return id ? { ...MIC_OPTIONS, deviceId: id } : { ...MIC_OPTIONS };
+  return id ? { ...MIC_OPTIONS, deviceId: preferDevice ? { ideal: id } : id } : { ...MIC_OPTIONS };
 };
 
 const LS_VOICE = 'oreol.voice';
 const LS_MIC_OFF = 'oreol.micOff';
 const LS_DEAFENED = 'oreol.deafened';
 const VOICE_STARTED_ATTRIBUTE = 'voiceStartedAt';
+const LEAVE_SOUND_MS = 650;
 let voiceClockOffset: number | undefined;
 
 function clockOffsetOf(serverTime: unknown, sentAt: number) {
@@ -214,6 +215,7 @@ export function useVoice(user: string) {
   const [micWanted, setMicWanted] = useState(() => localStorage.getItem(LS_MIC_OFF) !== '1');
   const micWantedRef = useRef(micWanted);
   const micStartingRef = useRef(false);
+  const changingMic = useRef<Room | null>(null);
   const setMicPref = (on: boolean) => {
     micWantedRef.current = on;
     setMicWanted(on);
@@ -256,8 +258,12 @@ export function useVoice(user: string) {
   }, []);
 
   const active = state !== 'idle';
+  const [leavingSound, setLeavingSound] = useState(false);
+  const leaveSoundTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(leaveSoundTimer.current), []);
+  const needsCallAudio = active || leavingSound;
   useLayoutEffect(() => {
-    if (!active || !IS_MOBILE_DEVICE) return;
+    if (!needsCallAudio || !IS_MOBILE_DEVICE) return;
     const session = callAudioSession();
     if (!session) return;
     const previous = session.type;
@@ -269,7 +275,7 @@ export function useVoice(user: string) {
         // The document can already be inactive during teardown.
       }
     };
-  }, [active]);
+  }, [needsCallAudio]);
 
   // Default mobile playback stays on the native WebRTC element. Custom gain needs Web Audio.
   const mobileMix = useRef<AudioContext | null>(null);
@@ -596,7 +602,7 @@ export function useVoice(user: string) {
           pub.track?.detach();
         });
 
-        micStartingRef.current = micWantedRef.current;
+        micStartingRef.current = !IS_MOBILE_DEVICE && micWantedRef.current;
         try {
           // Request full ICE on retry only if signalling succeeded but media could not connect.
           const options = retryWithFullIce ? { disableIceLite: true } : undefined;
@@ -618,10 +624,9 @@ export function useVoice(user: string) {
         if (deafRef.current) {
           void room.localParticipant.setMetadata(JSON.stringify({ deafened: true })).catch(() => undefined);
         }
-        // The room is connected even while permissions or playback are waiting for user input.
-        void (async () => {
+        // On mobile the microphone is only opened by the microphone button.
+        if (!IS_MOBILE_DEVICE) void (async () => {
           try {
-            prepareCallAudio();
             if (micWantedRef.current) await room.localParticipant.setMicrophoneEnabled(true, micOptions());
             if (roomRef.current !== room) return;
             if (!micWantedRef.current && room.localParticipant.isMicrophoneEnabled) await room.localParticipant.setMicrophoneEnabled(false);
@@ -706,7 +711,13 @@ export function useVoice(user: string) {
     // switches the phone's audio route and cut the sound. The UI leaves immediately.
     const connected = room.state === 'connected';
     if (connected) {
-      playSound('leave');
+      const playing = playSound('leave');
+      if (playing && IS_MOBILE_DEVICE) {
+        // The UI can become idle before the sound finishes using the call's audio session.
+        setLeavingSound(true);
+        window.clearTimeout(leaveSoundTimer.current);
+        leaveSoundTimer.current = window.setTimeout(() => setLeavingSound(false), LEAVE_SOUND_MS);
+      }
       void room.localParticipant.publishData(new TextEncoder().encode(LEAVE), { reliable: true }).catch(() => undefined);
     }
     roomRef.current = null;
@@ -722,12 +733,13 @@ export function useVoice(user: string) {
       t.attachedElements.forEach((el) => { el.muted = true; });
     });
     room.localParticipant.getTrackPublication(Track.Source.Microphone)?.mute().catch(() => undefined);
-    releaseRoom(room, key, 650);
+    releaseRoom(room, key, LEAVE_SOUND_MS);
   }, [releaseRoom]);
 
   const toggleMic = useCallback(async () => {
     const room = roomRef.current;
     if (!room || room.state !== 'connected' || micStartingRef.current) {
+      if (IS_MOBILE_DEVICE) return;
       const next = !micWantedRef.current;
       micStartingRef.current = false;
       setMicPref(next);
@@ -735,16 +747,38 @@ export function useVoice(user: string) {
       playSound(next ? 'mic-on' : 'mic-off');
       return;
     }
+    if (changingMic.current === room) return;
+    changingMic.current = room;
+    let track: LocalAudioTrack | undefined;
     try {
-      const next = !room.localParticipant.isMicrophoneEnabled;
+      const participant = room.localParticipant;
+      const publication = participant.getTrackPublication(Track.Source.Microphone);
+      const next = !participant.isMicrophoneEnabled;
       if (next) prepareCallAudio();
-      await room.localParticipant.setMicrophoneEnabled(next, micOptions());
+      if (IS_MOBILE_DEVICE && next && !publication) {
+        // An exact device ID makes LiveKit retry capture even when permission was denied.
+        track = await createLocalAudioTrack(micOptions(true));
+        if (roomRef.current !== room) return;
+        await participant.publishTrack(track);
+      } else {
+        const updated = await participant.setMicrophoneEnabled(next, micOptions());
+        if (next) track = updated?.audioTrack;
+      }
+      if (roomRef.current !== room) return;
       setMicPref(next);
       playSound(next ? 'mic-on' : 'mic-off');
-    } catch {
-      setError(t('Нет доступа к микрофону'));
+    } catch (error) {
+      if (roomRef.current === room) {
+        track?.stop();
+        const denied = error instanceof Error && (error.name === 'NotAllowedError' || error.name === 'SecurityError');
+        setError(denied ? t('Нет доступа к микрофону. Разрешите его в настройках браузера') : t('Нет доступа к микрофону'));
+      }
+    } finally {
+      // The room may have closed while the browser was waiting for permission.
+      if (roomRef.current !== room) track?.stop();
+      if (changingMic.current === room) changingMic.current = null;
+      refresh();
     }
-    refresh();
   }, [refresh]);
 
   // Microphone test in settings: the call microphone is really muted for the duration
@@ -978,7 +1012,7 @@ export function useVoice(user: string) {
     error,
     clearError: () => setError(null),
     startedAt,
-    micOn: local ? !local.micMuted : micWanted,
+    micOn: local ? !local.micMuted : !IS_MOBILE_DEVICE && micWanted,
     cameraOn: Boolean(local?.camera),
     screenOn: Boolean(local?.screen),
     deafened,

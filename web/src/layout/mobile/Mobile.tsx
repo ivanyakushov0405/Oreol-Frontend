@@ -878,9 +878,9 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
             onBack={() => close('chat', () => setOpen(null))}
             actions={
               <>
-                <button className="icon-btn chat-search-toggle" data-spring-nav title={t('Поиск')} aria-label={t('Поиск')} aria-pressed={searchActive} onClick={(e) => springNavigate(e, () => openChatSearch(chatCh.room))}>
+                {!chatCh.welcome && <button className="icon-btn chat-search-toggle" data-spring-nav title={t('Поиск')} aria-label={t('Поиск')} aria-pressed={searchActive} onClick={(e) => springNavigate(e, () => openChatSearch(chatCh.room))}>
                   <Icon name="search" />
-                </button>
+                </button>}
                 <button className={'icon-btn' + (chatMenu ? ' active' : '')} title={t('Ещё')} aria-label={t('Ещё')} aria-expanded={chatMenu} onClick={() => setChatMenu((v) => !v)}>
                   <Icon name="more" />
                 </button>
@@ -902,7 +902,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
             <>
               <div className="popover-backdrop m-menu-backdrop" onClick={() => setChatMenu(false)} />
               <div className="m-menu glass" role="menu">
-                {CHAT_MENU.map((it) => (
+                {CHAT_MENU.filter((it) => !chatCh.welcome || it.icon !== 'pin').map((it) => (
                   <button
                     key={it.label}
                     role="menuitem"
@@ -1056,7 +1056,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           serverName={app.server.name}
           since={cardMember?.joinedAt ? new Date(cardMember.joinedAt) : new Date()}
           onClose={() => setCard(null)}
-          full={(nicknameEditor) => <ProfileDetails app={app} name={card} sheetSince={cardMember?.joinedAt ?? ''} nicknameEditor={nicknameEditor} onClose={() => setCard(null)} />}
+          full={(nicknameEditor) => <ProfileDetails app={app} name={card} sheetSince={cardMember?.joinedAt ?? ''} serverOwner={cardMember?.serverOwner} nicknameEditor={nicknameEditor} onClose={() => setCard(null)} />}
           onProfile={() => {
             const mine = card === app.name;
             setCard(null);
