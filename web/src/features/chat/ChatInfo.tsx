@@ -547,7 +547,7 @@ export function ChatInfo({
                         <span className="ci-row-text">
                           <span className="ci-row-name">{f.name || 'file'}</span>
                           <span className="ci-row-sub">
-                            {fileSize(f.size)} · <DisplayName name={f.user} /> · {when(f.ts)}
+                            {fileSize(f.size)} · <DisplayName name={f.user} />
                           </span>
                         </span>
                       </a>

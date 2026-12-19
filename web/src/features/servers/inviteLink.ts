@@ -32,7 +32,8 @@ export function cachedInviteFailure(path: string) {
 export function loadInvitePreview(path: string) {
   const now = Date.now();
   const cached = previews.get(path);
-  if (cached && cached.until > now) return cached.result;
+  const expiresAt = cached?.preview?.expiresAt;
+  if (cached && cached.until > now && (!expiresAt || Date.parse(expiresAt) > now)) return cached.result;
   const result = api<ServerInvitePreview>(path, { priority: 'high' });
   const entry: PreviewEntry = { until: now + 20_000, result, preview: cachedInvitePreview(path), failure: cached?.failure };
   previews.set(path, entry);

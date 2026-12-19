@@ -9,7 +9,7 @@ import { serverBackground, type Server } from '../../shared/model';
 import { Dialog } from '../../shared/ui/Dialog';
 import { Toggle } from '../settings/Toggle';
 import { ServerInviteErrorCard, InviteServerCard, InviteServerSkeleton, hasInviteErrorCard, SERVER_GRADIENTS as gradients, type ServerInvitePreview } from './ServerCard';
-import { reportInviteUnavailable } from './inviteLink';
+import { cachedInvitePreview, loadInvitePreview, reportInviteUnavailable } from './inviteLink';
 
 export function CreateServerDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (server: Server) => void }) {
   const [name, setName] = useState('');
@@ -347,21 +347,26 @@ export function ServerInvites({ serverId }: { serverId: string }) {
 }
 
 export function AcceptServerInvite({ path, direct, onClose, onJoined }: { path: string; direct: boolean; onClose: () => void; onJoined: (server: Server) => void }) {
-  const [preview, setPreview] = useState<ServerInvitePreview | null>(null);
+  const [preview, setPreview] = useState<ServerInvitePreview | null>(() => cachedInvitePreview(path) ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [unavailable, setUnavailable] = useState(false);
+  const submitted = useRef(false);
   useEffect(() => {
     let active = true;
-    api<ServerInvitePreview>(path).then(
-      (data) => { if (active) setPreview(data); },
+    const cached = cachedInvitePreview(path);
+    loadInvitePreview(path).then(
+      (data) => { if (active && !submitted.current) setPreview(data); },
       (err: Error) => {
-        if (!active) return;
-        setError(err.message);
+        if (!active || submitted.current) return;
         if (err instanceof ApiError && [404, 410].includes(err.status)) {
+          setPreview(null);
+          setError(err.message);
           setUnavailable(true);
           reportInviteUnavailable(path, err.message);
+        } else if (!cached) {
+          setError(err.message);
         }
       },
     );
@@ -369,6 +374,7 @@ export function AcceptServerInvite({ path, direct, onClose, onJoined }: { path: 
   }, [path, attempt]);
 
   const join = async () => {
+    submitted.current = true;
     setBusy(true);
     setError('');
     try {

@@ -9,6 +9,7 @@ import { Nick, useDisplayName } from '../members/Nick';
 import { userMenuProps } from '../members/userMenu';
 import { unreadCount } from './unread';
 import { easing, scrollEase, stopEase, stopNativeMomentum } from '../../shared/scroll';
+import { CHAT_VIEWPORT_RESIZE } from '../../shared/ui/keyboardViewport';
 import { useEdgeSpring } from '../../shared/ui/edgeSpring';
 import { openProfile } from '../profile/profile';
 import { LinkPreview } from './LinkPreview';
@@ -446,6 +447,7 @@ function MessageListImpl({
   const prevTop = useRef<{ id: number; h: number } | null>(null);
   /** Scroll speed (px per ms, negative upwards) and whether a finger is on the list: see glide(). */
   const motion = useRef({ top: 0, t: 0, v: 0, touch: false });
+  const keyboardScrollTop = useRef<number | null>(null);
   const rest = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight);
   // Layout offsets ignore the transforms used by message and screen animations.
   const gradient = useRef<{ bubble: HTMLElement; top: number; height: number; by: number }[]>([]);
@@ -830,8 +832,24 @@ function MessageListImpl({
     const composerHeight = () => {
       full();
     };
+    const keyboardResize = (event: Event) => {
+      if (placed.current !== roomRef.current || screenMoving(el)) return;
+      const gap = (event as CustomEvent<number>).detail;
+      stopEase(el);
+      centering.current = holding.current = null;
+      const end = rest(el);
+      const top = Math.max(0, end - gap);
+      stick.current = end - top <= 1 && winRef.current.endIdx === winRef.current.all.length;
+      if (Math.abs(el.scrollTop - top) > 0.5) {
+        el.scrollTop = top;
+        keyboardScrollTop.current = el.scrollTop;
+      }
+      motion.current.top = el.scrollTop;
+      motion.current.t = motion.current.v = 0;
+    };
     const chat = el.parentElement;
     chat?.addEventListener('oreol:composer-height', composerHeight);
+    el.addEventListener(CHAT_VIEWPORT_RESIZE, keyboardResize);
     const ro = new ResizeObserver(() => {
       if (screenMoving(el)) return;
       if (holding.current === roomRef.current) toSpot(el);
@@ -886,6 +904,7 @@ function MessageListImpl({
       composerObserver.disconnect();
       motionObserver.disconnect();
       chat?.removeEventListener('oreol:composer-height', composerHeight);
+      el.removeEventListener(CHAT_VIEWPORT_RESIZE, keyboardResize);
       surface?.removeEventListener('animationend', surfaceAnimationEnd);
       document.removeEventListener('visibilitychange', schedule);
     };
@@ -1340,7 +1359,9 @@ function MessageListImpl({
           el.scrollTop = end;
         }
         const gap = end - el.scrollTop;
-        stick.current = centering.current !== room && gap < 80 && below === 0;
+        const fromKeyboard = keyboardScrollTop.current !== null && Math.abs(el.scrollTop - keyboardScrollTop.current) <= 1;
+        keyboardScrollTop.current = null;
+        if (!fromKeyboard) stick.current = centering.current !== room && gap < 80 && below === 0;
         setAway(gap > 240 || below > 0);
         if (stick.current) {
           setUnread(0);
