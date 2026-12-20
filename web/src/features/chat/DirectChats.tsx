@@ -1,12 +1,12 @@
 import { ActivityDots, TypingLine } from './TypingLine';
 import { VoiceStage } from '../voice/VoiceStage';
 import { Elapsed } from '../voice/VoiceStatus';
-import type { RosterEntry } from '../voice/useVoice';
+import { IS_MOBILE_DEVICE, type RosterEntry } from '../voice/useVoice';
 import { directCallActivity, savedDirectCall, useDirectCall, type CallEvent } from '../voice/useDirectCall';
 import { voiceNow } from '../voice/voiceNow';
 import { ChatHeaderActions, ChatNotificationsAction } from './ChatHeaderActions';
 import { ChatInfo } from './ChatInfo';
-import { useCallback, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { paths } from '../../app/router';
 import { CallTorus } from '../../app/Backdrop';
 import { Head } from '../../layout/mobile/MobileHead';
@@ -14,19 +14,20 @@ import { ProfileDetails } from '../profile/profile';
 import { lsGet, lsSet, type AppState } from '../../app/useAppState';
 import { api, putUsers, type PublicUser } from '../../shared/api';
 import { Icon, StrikeIcon } from '../../shared/icons';
-import { previewText } from '../../shared/model';
+import { handleOf, previewText } from '../../shared/model';
 import { dateFormat, serverText, t } from '../../shared/i18n';
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { ChatBody, ChatModal } from './ChatBody';
 import { DIRECT_CHAT_CHANGED, NEW_MESSAGE, UNREAD_CHANGED, TYPING_TTL, VOICE_LOCAL, forgetDirectHistory, useChat, type NewMessage } from './useChat';
 import { presenceLine } from '../account/status';
 import { DisplayName, ProfileNames } from '../members/Nick';
-import { markRoomRead, RoomListMenu, useRoomMenu } from './RoomListMenu';
+import { markRoomRead, RoomListMenu, useRoomMenu, type RoomMenuTarget } from './RoomListMenu';
 import { useDirectRowSwipe } from './directRowSwipe';
 import { UnreadBadge } from './unread';
 import { setMuted, useMutedRooms } from '../notifications/mute';
 
-type DirectChat = { room: string; user: PublicUser; unread?: number; pinned?: boolean; timestamp?: string; preview?: string; lastMessageId?: number | string; author?: string | null; read?: boolean };
+type DirectBlock = { blockedByMe: boolean; messagingBlocked: boolean };
+type DirectChat = Partial<DirectBlock> & { room: string; user: PublicUser; commonServers?: number; unread?: number; pinned?: boolean; timestamp?: string; preview?: string; lastMessageId?: number | string; author?: string | null; read?: boolean };
 const chatTime = dateFormat({ hour: '2-digit', minute: '2-digit' });
 const chatDate = dateFormat({ day: 'numeric', month: 'short' });
 export const DIRECT_CHAT_OPENED = 'oreol:direct-chat-opened';
@@ -47,6 +48,7 @@ const DirectContext = createContext<{
   refreshFriends: () => void;
   addFriend: (username: string, notify: AppState['notify']) => Promise<void>;
   removeFriend: (username: string) => Promise<void>;
+  setBlocked: (room: string, blocked: boolean) => Promise<void>;
   selected: DirectChat | undefined;
   select: (room: string | undefined) => void;
   open: (username: string) => Promise<void>;
@@ -117,6 +119,11 @@ export function DirectChatsProvider({ children, app, mobile }: { children: React
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
+  const setBlocked = async (room: string, blocked: boolean) => {
+    const state = await api<DirectBlock>(`/api/direct-chats/${encodeURIComponent(room)}/block`, { method: blocked ? 'PUT' : 'DELETE' });
+    setChats((list) => list.map((chat) => chat.room === room ? { ...chat, ...state } : chat));
+    refresh();
+  };
   useEffect(() => {
     let stop = false;
     const load = () => void api<{ chats: DirectChat[] }>('/api/direct-chats').then(({ chats }) => {
@@ -301,7 +308,7 @@ export function DirectChatsProvider({ children, app, mobile }: { children: React
   const open = async (peer: string) => { await openChat(peer); };
   const incoming = Object.values(callRooms).find((item) =>
     item.room !== visibleRoom && item.state === 'incoming' && !item.dismissed);
-  return <DirectContext.Provider value={{ mobile, call, incoming, callRooms, respond, setVisibleRoom, typingByRoom, startCall, endCall, chats, friendsOpen: room === 'friends', friends, friendsError, refreshFriends, addFriend, removeFriend, selected: chats.find((chat) => chat.room === room), select, open, refresh, error, loading }}>
+  return <DirectContext.Provider value={{ mobile, call, incoming, callRooms, respond, setVisibleRoom, typingByRoom, startCall, endCall, chats, friendsOpen: room === 'friends', friends, friendsError, refreshFriends, addFriend, removeFriend, setBlocked, selected: chats.find((chat) => chat.room === room), select, open, refresh, error, loading }}>
     {children}
     {!mobile && incoming && <ChatModal title={t('Входящий звонок')} movable onClose={() => dismiss(incoming)}>
       <div className="direct-call-preview">
@@ -346,36 +353,43 @@ export function DirectCallBadge() {
   </span>;
 }
 
-export function DirectUnreadBadge() {
+export function DirectUnreadBadge({ excludeRoom }: { excludeRoom?: string }) {
   const { chats } = useDirectChats();
   const muted = useMutedRooms();
-  const unread = chats.filter((chat) => chat.unread && !muted.has(chat.room));
+  const unread = chats.filter((chat) => chat.room !== excludeRoom && chat.unread && !muted.has(chat.room));
   return <UnreadBadge n={unread.reduce((sum, chat) => sum + (chat.unread ?? 0), 0)}
     className="direct-nav-count" rooms={unread.map((chat) => chat.room)} />;
 }
 
-export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; mobile?: boolean; onSelectRoom?: (room: string) => void }) {
+export function DirectChatList({ app, mobile, onSelectRoom, picker }: {
+  app: AppState;
+  mobile?: boolean;
+  onSelectRoom?: (room: string) => void;
+  picker?: { currentRoom: string; onPick: (chat: DirectChat) => void };
+}) {
   const { chats, callRooms, typingByRoom, select, selected, friendsOpen, addFriend, open, error, refresh, loading } = useDirectChats();
   const [choosing, setChoosing] = useState<'friend' | 'chat' | 'new'>();
   const [query, setQuery] = useState('');
-  const { menu, setMenu, bindings } = useRoomMenu(mobile);
+  const { menu, setMenu, bindings } = useRoomMenu({ lift: mobile, previewOnRightClick: mobile && !IS_MOBILE_DEVICE });
   const listRef = useRef<HTMLDivElement>(null);
-  useDirectRowSwipe(listRef, !!mobile);
+  useDirectRowSwipe(listRef, !!mobile && !picker);
   const muted = useMutedRooms();
   const filter = query.trim().toLocaleLowerCase().replace(/^@/, '');
   const matches = (user: PublicUser) => [user.username, user.displayName].some((name) => name.toLocaleLowerCase().includes(filter));
   const visible = chats.filter(({ user }) => matches(user));
   return <>
-    {mobile ? <div className="direct-mobile-head"><h2 className="m-tab-title">{t('Чаты')}</h2></div>
-      : <div className="sidebar-head">{t('Чаты')}</div>}
-    <section className={mobile ? "direct-panel sidebar glass" : "direct-panel"}>
-      <div className="direct-friends-nav">
-        <button type="button" className={'channel' + (friendsOpen ? ' on' : '')} aria-pressed={friendsOpen} onClick={() => select('friends')}>
-          <Icon name="users" /><span>{t('Друзья')}</span>
-        </button>
-        {!mobile && <DirectAdd label={t('Добавить в друзья')} onClick={() => setChoosing('friend')} />}
-      </div>
-      <DirectSectionHead title={t('Личные сообщения')} addLabel={t('Новый личный чат')} onAdd={() => setChoosing('new')} />
+    {!picker && (mobile ? <div className="direct-mobile-head"><h2 className="m-tab-title">{t('Чаты')}</h2></div>
+      : <div className="sidebar-head">{t('Чаты')}</div>)}
+    <section className={mobile && !picker ? "direct-panel sidebar glass" : "direct-panel"}>
+      {!picker && <>
+        <div className="direct-friends-nav">
+          <button type="button" className={'channel' + (friendsOpen ? ' on' : '')} aria-pressed={friendsOpen} onClick={() => select('friends')}>
+            <Icon name="users" /><span>{t('Друзья')}</span>
+          </button>
+          {!mobile && <DirectAdd label={t('Добавить в друзья')} onClick={() => setChoosing('friend')} />}
+        </div>
+        <DirectSectionHead title={t('Личные сообщения')} addLabel={t('Новый личный чат')} onAdd={() => setChoosing('new')} />
+      </>}
       <label className="direct-search">
         <Icon name="search" size={17} />
         <input type="search" aria-label={t('Поиск по чатам')} placeholder={t('Поиск по чатам')}
@@ -386,9 +400,11 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
         <button className="btn btn-secondary" onClick={refresh}>{t('Повторить')}</button>
       </div>}
       {!error && !loading && chats.length === 0 && <div className="empty-state">{t('Личных сообщений пока нет')}</div>}
+      {picker && !error && !loading && !!filter && chats.length > 0 && !visible.length && <div className="empty-state">{t('Чаты не найдены')}</div>}
       <div className="direct-list" ref={listRef}>
         {!error && loading && <DirectListSkeleton />}
-        {visible.map(({ room, user, unread, pinned, preview, timestamp, author, read }) => {
+        {visible.map((chat) => {
+          const { room, user, unread, pinned, preview, timestamp, author, read } = chat;
           const date = timestamp ? new Date(timestamp) : null;
           const outgoing = author === app.name;
           const text = preview ? serverText(preview) : date ? t('Вложение') : `@${user.username}`;
@@ -401,8 +417,9 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
           const globalStatus = app.statusOf(user.username);
           const status = callStatus && globalStatus === 'offline' ? 'online' : globalStatus;
           const row = <button key={room} type="button" className={'direct-peer' + (callStatus && !typing ? ' with-call-status' : '')}
-            aria-pressed={room === selected?.room} onClick={() => (onSelectRoom ?? select)(room)}
-            {...bindings({ room, pinned })}>
+            aria-pressed={room === (picker?.currentRoom ?? selected?.room)}
+            onClick={() => picker ? picker.onPick(chat) : (onSelectRoom ?? select)(room)}
+            {...(!picker && bindings({ room, pinned }))}>
             <Avatar name={user.username} size={48} status={status === 'offline' ? undefined : status} />
             <span className="direct-peer-info">
               <span className="direct-peer-name"><b>{user.displayName}</b>{muted.has(room) && <Icon name="bell-off" size={18} />}</span>
@@ -424,10 +441,11 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
               <span className="direct-row-badges">
                 <UnreadBadge n={unread ?? 0} rooms={[room]} className={muted.has(room) ? 'muted-count' : ''} />
                 {pinned && <Icon name="pin-fill" size={18} />}
+                {room === picker?.currentRoom && <span className="fwd-here">{t('этот чат')}</span>}
               </span>
             </span>
           </button>;
-          if (!mobile) return row;
+          if (!mobile || picker) return row;
           const quiet = muted.has(room);
           return <div key={room} className="direct-swipe-row">
             <div className="direct-swipe-actions">
@@ -449,7 +467,12 @@ export function DirectChatList({ app, mobile, onSelectRoom }: { app: AppState; m
       </div>
     </section>
     {menu && <RoomListMenu target={menu} close={() => setMenu(undefined)} removed={() => { if (selected?.room === menu.room) select(undefined); }} onError={(message) => app.notify(message, 'error')}
-      preview={{ user: app.name, glass: app.glassChat, open: () => (onSelectRoom ?? select)(menu.room) }} />}
+      preview={{
+        user: app.name,
+        glass: app.glassChat,
+        open: () => (onSelectRoom ?? select)(menu.room),
+        request: menu.previewRow ? () => setMenu({ ...menu, focusRow: menu.previewRow, previewRow: undefined }) : undefined,
+      }} />}
     {choosing && <ChatModal title={choosing === 'new' ? t('Новый личный чат') : choosing === 'chat' ? t('Найти пользователя') : t('Добавить в друзья')} onClose={() => setChoosing(undefined)} closeButton={false}>
       <div className="direct-compose-steps">
       {choosing !== 'friend' && <div className="chat-modal-actions direct-compose-form direct-compose-options" data-leaving={choosing === 'chat' || undefined}
@@ -692,6 +715,221 @@ function DirectCallSplit({ children, panel }: { children: ReactNode; panel: RefO
   return <div ref={panel} className="direct-call-half">{children}</div>;
 }
 
+function DirectChatIntro({ direct, showDelete, notify, onDelete, avatarRef }: {
+  direct: DirectChat; showDelete: boolean; notify: AppState['notify']; onDelete: () => void;
+  avatarRef?: (avatar: HTMLSpanElement | null) => void;
+}) {
+  const { friends, friendsError, refreshFriends, addFriend, removeFriend, setBlocked } = useDirectChats();
+  const { room, user, commonServers, blockedByMe } = direct;
+  const peer = user.username;
+  const [busy, setBusy] = useState<'friend' | 'block'>();
+  const isFriend = friends?.some((user) => user.username === peer);
+  const run = async (action: 'friend' | 'block', change: () => Promise<void>) => {
+    setBusy(action);
+    try {
+      await change();
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const changeFriend = async () => {
+    if (!friends) return refreshFriends();
+    if (!isFriend) return addFriend(peer, notify);
+    await removeFriend(peer);
+    notify(t('Пользователь удалён из друзей'), 'success');
+  };
+  return <section className="direct-chat-intro">
+    <div className="join-message-card">
+      <span ref={avatarRef} className="direct-intro-avatar">
+        <Avatar name={peer} size={72} fallbackAvatar={user.avatar ?? undefined} />
+      </span>
+      <h2 className="join-message-title">{t('Это начало вашего общения с {0}', { 0: user.displayName })}</h2>
+      <span className="join-message-handle">{handleOf(peer)}</span>
+      {commonServers !== undefined && <span className="join-message-count">{t('Общие серверы · {0}', { 0: commonServers })}</span>}
+      <div className="direct-chat-intro-actions">
+        <button type="button" className={'btn ' + (isFriend ? 'btn-secondary' : 'btn-primary')}
+          disabled={!!busy || (!friends && !friendsError)} onClick={() => void run('friend', changeFriend)}>
+          <Icon name={isFriend ? 'user-x' : !friends && friendsError ? 'refresh' : 'user-plus'} />
+          <span>{isFriend ? t('Удалить из друзей') : !friends && friendsError ? t('Повторить') : t('Добавить в друзья')}</span>
+        </button>
+        <button type="button" className="btn btn-secondary" disabled={!!busy}
+          onClick={() => void run('block', () => setBlocked(room, !blockedByMe))}>
+          <Icon name={blockedByMe ? 'shield' : 'block'} />
+          <span>{blockedByMe ? t('Разблокировать') : t('Заблокировать')}</span>
+        </button>
+        {showDelete && <button type="button" className="btn btn-danger-solid" onClick={onDelete}>
+          <Icon name="trash" /><span>{t('Удалить чат')}</span>
+        </button>}
+      </div>
+    </div>
+  </section>;
+}
+
+function playDirectAvatarEntry(button: HTMLButtonElement) {
+  const face = button.querySelector<HTMLElement>('.avatar');
+  if (!face || button.matches('[data-avatar-docked], [data-avatar-flying]')) return;
+  const screen = button.closest('.m-full');
+  const stage = screen?.closest('.m-stage');
+  const list = screen?.querySelector('.chat-scroll');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  button.setAttribute('data-avatar-entering', '');
+  const animation = face.animate(
+    [
+      { opacity: 0, transform: reduced ? 'scale(.9)' : 'scale(.6)', easing: 'cubic-bezier(.2, .8, .2, 1)' },
+      { opacity: 1, transform: reduced ? 'scale(1.04)' : 'scale(1.5)', offset: .6, easing: 'ease-in-out' },
+      { opacity: 1, transform: reduced ? 'scale(.99)' : 'scale(.94)', offset: .82, easing: 'ease-out' },
+      { opacity: 1, transform: 'scale(1)' },
+    ],
+    { duration: reduced ? 240 : 360, fill: 'both' },
+  );
+  animation.pause();
+  animation.currentTime = 0;
+  let frame = 0;
+  const docking = new MutationObserver(() => {
+    if (button.hasAttribute('data-avatar-docked')) stop();
+  });
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    animation.cancel();
+    docking.disconnect();
+    button.removeAttribute('data-avatar-entering');
+  };
+  const start = () => {
+    if (button.hasAttribute('data-avatar-docked') || screen?.classList.contains('out')) {
+      stop();
+    } else if ((list?.isConnected && list.hasAttribute('data-wait')) ||
+      (screen && stage && Math.abs(screen.getBoundingClientRect().left - stage.getBoundingClientRect().left) > 4)) {
+      frame = requestAnimationFrame(start);
+    } else {
+      animation.play();
+    }
+  };
+  animation.onfinish = stop;
+  docking.observe(button, { attributes: true, attributeFilter: ['data-avatar-docked'] });
+  frame = requestAnimationFrame(start);
+  return stop;
+}
+
+function linkDirectIntroAvatar(button: HTMLButtonElement, intro: HTMLSpanElement) {
+  const list = intro.closest<HTMLElement>('.chat-scroll');
+  const card = intro.closest<HTMLElement>('.join-message-card');
+  const face = button.querySelector<HTMLElement>('.avatar');
+  if (!list || !card || !face) return;
+  const screen = button.closest('.m-full');
+  const stage = screen?.closest('.m-stage');
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let frame = 0;
+  let flight = 0;
+  let ready = false;
+  let docked = false;
+  const revealAvatar = () => {
+    intro.toggleAttribute('data-avatar-linked', !docked);
+    button.removeAttribute('data-avatar-flying');
+    face.style.removeProperty('transform');
+    face.style.removeProperty('opacity');
+  };
+  const sync = () => {
+    if (ready && button.hasAttribute('data-avatar-entering')) {
+      schedule();
+      return;
+    }
+    const viewport = list.getBoundingClientRect();
+    const top = viewport.top;
+    const cardTop = card.getBoundingClientRect().top;
+    const waiting = list.hasAttribute('data-wait');
+    const next = !waiting && cardTop >= top - .5 && intro.getBoundingClientRect().top < viewport.bottom;
+    if (docked === next) return;
+    if (!ready) {
+      docked = next;
+      button.toggleAttribute('data-avatar-docked', docked);
+      revealAvatar();
+      return;
+    }
+    const from = (flight || !docked ? face : intro).getBoundingClientRect();
+    const base = button.getBoundingClientRect();
+    const fromY = docked && !flight
+      ? Math.max(top - from.height, Math.min(from.top, viewport.bottom - from.height))
+      : from.top;
+    cancelAnimationFrame(flight);
+    flight = 0;
+    docked = next;
+    button.toggleAttribute('data-avatar-docked', docked);
+    if (waiting || !base.width || screen?.classList.contains('out')) {
+      revealAvatar();
+      return;
+    }
+
+    // Keep the flying avatar above the chat while the card can still scroll.
+    button.setAttribute('data-avatar-flying', '');
+    intro.setAttribute('data-avatar-linked', '');
+    const fade = reduceMotion.matches;
+    const duration = fade ? 160 : 240;
+    const opacity = fade ? Number(face.style.opacity || 1) : 1;
+    const dx = from.left - base.left;
+    const dy = fromY - base.top;
+    const started = performance.now();
+    const move = (now: number) => {
+      const progress = Math.max(0, Math.min(1, (now - started) / duration));
+      if (progress === 1) {
+        flight = 0;
+        revealAvatar();
+        return;
+      }
+      const ratio = fade ? Number(progress >= .5) : 1 - (1 - progress) ** 3;
+      const base = button.getBoundingClientRect();
+      const end = next ? intro.getBoundingClientRect() : base;
+      const x = dx * (1 - ratio) + (end.left - base.left) * ratio;
+      const y = dy * (1 - ratio) + (end.top - base.top) * ratio;
+      const scale = (from.width + (end.width - from.width) * ratio) / base.width;
+      face.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+      if (fade) face.style.opacity = String(progress < .5 ? opacity * (1 - 2 * progress) : 2 * progress - 1);
+      flight = requestAnimationFrame(move);
+    };
+    move(started);
+  };
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (!ready) {
+        // Resolve the opening position before allowing scroll to animate between the two avatars.
+        sync();
+        if (list.hasAttribute('data-wait')) return;
+        if ((!docked && button.hasAttribute('data-avatar-entering')) ||
+          (screen && stage && screen.getBoundingClientRect().left - stage.getBoundingClientRect().left > 28)) {
+          schedule();
+          return;
+        }
+        ready = true;
+      }
+      sync();
+    });
+  };
+  revealAvatar();
+  sync();
+  const firstPaint = requestAnimationFrame(schedule);
+  const resize = new ResizeObserver(schedule);
+  resize.observe(list);
+  resize.observe(card);
+  const placement = new MutationObserver(schedule);
+  placement.observe(list, { attributes: true, attributeFilter: ['data-wait'] });
+  screen?.addEventListener('animationend', schedule);
+  list.addEventListener('scroll', sync, { passive: true });
+  return () => {
+    cancelAnimationFrame(firstPaint);
+    cancelAnimationFrame(frame);
+    cancelAnimationFrame(flight);
+    resize.disconnect();
+    placement.disconnect();
+    screen?.removeEventListener('animationend', schedule);
+    list.removeEventListener('scroll', sync);
+    revealAvatar();
+    delete intro.dataset.avatarLinked;
+    delete button.dataset.avatarDocked;
+  };
+}
+
 function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
   app: AppState; direct: DirectChat; mobile?: boolean; onBack: () => void; screen?: DirectScreen; covered?: boolean;
 }) {
@@ -700,6 +938,8 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
   const [info, setInfo] = useState(false);
   const [returningFromProfile, setReturningFromProfile] = useState(false);
   const mobileChatScreen = useRef<HTMLElement>(null);
+  const headerAvatar = useRef<HTMLButtonElement>(null);
+  const [introAvatar, setIntroAvatar] = useState<HTMLSpanElement | null>(null);
   useEffect(() => {
     if (!mobile || !info) return;
     const opened = (event: Event) => {
@@ -748,6 +988,12 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
   const title = user.displayName;
   const channel = { id: room, room, name: title, kind: 'text' } as const;
   const { callRooms, respond, setVisibleRoom, typingByRoom, startCall, endCall } = useDirectChats();
+  const [deleteTarget, setDeleteTarget] = useState<RoomMenuTarget>();
+  // The intro is rendered only after the oldest page has loaded.
+  const showDelete = useMemo(() => chat.messages.length > 100 && chat.messages.filter((message) => !message.sys && !message.leaving).length > 100, [chat.messages]);
+  const historyIntro = useMemo(() => <DirectChatIntro direct={direct} showDelete={showDelete} notify={app.notify}
+    avatarRef={mobile ? setIntroAvatar : undefined}
+    onDelete={() => setDeleteTarget({ room, x: 0, y: 0, deleteOnly: true })} />, [room, direct, mobile, showDelete, app.notify]);
   const call = callRooms[room];
   const callActivity = directCallActivity(call);
   const globalStatus = app.statusOf(peer);
@@ -755,7 +1001,7 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
   const voice = app.voiceWhere(peer);
   const activity = callActivity ?? (voice ? t('В голосовом · {0}', { 0: voice.name })
     : presenceLine(status, app.lastSeenOf(peer) || user.lastSeen));
-  const presence = <span className="mc-activity"><i className={`status-${status}`} aria-hidden="true" />{activity}</span>;
+  const presence = <span className="mc-activity"><i className={`status-${status}`} aria-hidden="true" /><span className="direct-presence-text">{activity}</span></span>;
   useLayoutEffect(() => {
     if (covered) return;
     setVisibleRoom(room);
@@ -787,6 +1033,14 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
   }, [previewCallId, room, peer]);
   const waitingState = roster?.id === call?.id ? roster?.peer : undefined;
   const here = Boolean(call);
+  const [peerTileVisible, setPeerTileVisible] = useState(false);
+  const showCallTitle = here && peerTileVisible;
+  useLayoutEffect(() => {
+    if (mobile && !here && headerAvatar.current && introAvatar) return linkDirectIntroAvatar(headerAvatar.current, introAvatar);
+  }, [mobile, introAvatar, here]);
+  useLayoutEffect(() => {
+    if (mobile && !showCallTitle && !covered && headerAvatar.current) return playDirectAvatarEntry(headerAvatar.current);
+  }, [mobile, showCallTitle, covered]);
   const peerInCall = call && app.voice.server === call.id && app.voice.state === 'connected'
     ? app.voice.peers.some((participant) => !participant.isLocal && participant.identity === peer)
     : Boolean(previewCallId && waitingState);
@@ -803,9 +1057,10 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
     </div>
     <Icon name="chevron-down" size={16} className="chev" />
   </button>;
-  const headerCallDisabled = here || app.voice.state !== 'idle';
+  const headerCallDisabled = !!direct.messagingBlocked || here || app.voice.state !== 'idle';
   const stage = here && <DirectCallSplit panel={callPanel}><div className={'direct-call-stage ' + (mobile ? 'm-voice' : 'stage')}>
     {call && <VoiceStage app={app} mobile={mobile} direct typingPeer={peerInCall && typing ? peer : undefined}
+      trackedPeer={mobile ? peer : undefined} onPeerTileChange={mobile ? setPeerTileVisible : undefined}
       ringingPeer={call.state === 'outgoing' ? peer : undefined}
       ringStartedAt={call.ringStartedAt}
       onPersonClick={(person) => {
@@ -837,16 +1092,20 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
       </div> : undefined} />}
   </div>{mobile && <DirectCallDivider panel={callPanel} mobile />}</DirectCallSplit>;
   const body = <ChatBody app={app} chat={chat} compact={mobile} directPeer={peer} channel={channel}
+    messagingBlocked={direct.messagingBlocked}
+    historyIntro={historyIntro}
     splitHeader={!mobile && here ? <>{chatHeader}<DirectCallDivider panel={callPanel} /></> : undefined} />;
+  const deleteDialog = deleteTarget && <RoomListMenu target={deleteTarget} close={() => setDeleteTarget(undefined)}
+    removed={onBack} onError={(message) => app.notify(message, 'error')} />;
   if (mobile) {
     const conversation = <>
-      <Head avatar={peerInCall ? undefined : <span className="direct-head-avatar"><Avatar name={peer} size={36} /></span>}
-        icon={peerInCall ? 'voice' : undefined} title={peerInCall ? callTitle : title}
-        sub={peerInCall ? undefined : statusLine} onTitle={peerInCall ? undefined : () => setInfo(true)} onBack={onBack}
-        actions={!here && (
-          <button type="button" className="icon-btn direct-header-call" title={t('Позвонить')} aria-label={t('Позвонить')}
-            disabled={headerCallDisabled} onClick={() => void startCall(peer)}>
-            <Icon name="phone" size={24} />
+      <Head icon={showCallTitle ? 'voice' : undefined} title={showCallTitle ? callTitle : title}
+        sub={showCallTitle ? undefined : statusLine} onTitle={showCallTitle ? undefined : () => setInfo(true)} onBack={onBack}
+        backBadge={<DirectUnreadBadge excludeRoom={room} />}
+        trailingAction={(
+          <button ref={headerAvatar} type="button" className="direct-head-avatar" hidden={showCallTitle} title={t('Профиль')}
+            aria-label={t('Профиль')} aria-haspopup="dialog" aria-expanded={info} onClick={() => setInfo(true)}>
+            <Avatar name={peer} size={52} fallbackAvatar={user.avatar ?? undefined} />
           </button>
         )} />
       {stage}
@@ -854,6 +1113,7 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
     </>;
     const dismiss = () => setInfo(false);
     return <>
+      {deleteDialog}
       {screen ? <main ref={mobileChatScreen} className={screen.chat + (here ? ' with-direct-call' : '') + (returningFromProfile ? ' m-direct-enter' : '')} {...(info && !returningFromProfile ? { inert: '' } : {})}>{conversation}</main> : conversation}
       {info && <ChatInfo app={app} chat={chat} channel={channel} directPeer={peer} full hideProfileActions={here} screen={screen?.info ?? ''}
         friendAction={(close) => <FriendMenuItem app={app} peer={peer} close={close} />}
@@ -861,6 +1121,7 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
     </>;
   }
   return <>
+    {deleteDialog}
     <section className={'main glass' + (here ? ' with-direct-call' : '')}>
       <div className={'main-head' + (here ? ' direct-call-head' : '')}>
         {here ? <>
@@ -893,7 +1154,7 @@ function PeerConversation({ app, direct, mobile, onBack, screen, covered }: {
       <div className="members-head"><b>{t('Профиль')}</b></div>
       <div className="direct-profile-scroll">
         <Banner name={peer} />
-        <ProfileDetails app={app} name={peer} direct callDisabled={call?.state === 'incoming' || call?.state === 'available'}
+        <ProfileDetails app={app} name={peer} direct callDisabled={!!direct.messagingBlocked || call?.state === 'incoming' || call?.state === 'available'}
           notificationAction={<ChatNotificationsAction app={app} room={room} tile />} />
       </div>
     </aside>

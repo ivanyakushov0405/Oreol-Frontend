@@ -87,15 +87,12 @@ export function HoldButton({
     if (tapped) {
       setHint(true);
       bounce.current?.cancel();
-      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      bounce.current = hintLabel.current?.animate(reduced ? [
-        { opacity: .65 }, { opacity: 1 },
-      ] : [
+      bounce.current = hintLabel.current?.animate([
         { transform: 'translateY(0)', easing: 'ease-out' },
         { transform: 'translateY(-6px)', offset: .32, easing: 'ease-in' },
         { transform: 'translateY(1px)', offset: .72, easing: 'ease-out' },
         { transform: 'translateY(0)' },
-      ], { duration: reduced ? 150 : 340 }) ?? null;
+      ], { duration: 340 }) ?? null;
       hintTimer.current = window.setTimeout(() => setHint(false), 1400);
     }
   };

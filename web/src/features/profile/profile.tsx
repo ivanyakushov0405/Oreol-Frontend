@@ -11,6 +11,8 @@ import { handleOf, nameColor, serverBackground, SERVER_NICKNAME_CHANGED, type Se
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { MENTION_EVENT } from '../chat/mentions';
 import { ZoomAvatar } from '../chat/Photos';
+import type { SheetNickname } from '../members/MemberCard';
+import { MemberRoles } from '../members/MemberRoles';
 import { openUserMenu, usernameMenuProps } from '../members/userMenu';
 
 import { dateFormat, t } from '../../shared/i18n';
@@ -101,8 +103,8 @@ function goServer(server: Server) {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, nicknameEditor, chatActions, notificationAction, direct = fromDirect, callDisabled = false, hideActions }: {
-  app: AppState; name: string; onClose?: () => void; direct?: boolean; chatActions?: React.ReactNode; notificationAction?: React.ReactNode; sheetSince?: string; serverOwner?: boolean; nicknameEditor?: React.ReactNode; callDisabled?: boolean; hideActions?: boolean;
+export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, sheetNickname, chatActions, notificationAction, direct = fromDirect, callDisabled = false, hideActions }: {
+  app: AppState; name: string; onClose?: () => void; direct?: boolean; chatActions?: React.ReactNode; notificationAction?: React.ReactNode; sheetSince?: string; serverOwner?: boolean; sheetNickname?: SheetNickname; callDisabled?: boolean; hideActions?: boolean;
 }) {
   const profile = useUser(name);
   const me = name === app.name;
@@ -148,11 +150,14 @@ export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, ni
       </ZoomAvatar>
       {sheet ? (
         <div className="pm-identity pm-sheet-identity">
-          <div className="pm-sheet-swap">
-            {nicknameEditor ? <>
-              <div className="pm-sheet-compact pm-sheet-nickname">{nicknameEditor}</div>
-              <h2 className="pm-sheet-expanded" style={{ color: nameColor(name) }}>{display}</h2>
-            </> : <h2 style={{ color: nameColor(name) }}>{display}</h2>}
+          <div className="pm-sheet-swap" style={{ color: nameColor(name) }}>
+            {sheetNickname ? <>
+              <div className={'pm-sheet-nickname' + (sheetNickname.expandedName ? ' pm-sheet-title-compact' : '')}
+                style={{ color: sheetNickname.color }}>
+                {sheetNickname.editor}
+              </div>
+              {sheetNickname.expandedName && <h2 className="pm-sheet-title-expanded">{sheetNickname.expandedName}</h2>}
+            </> : <h2>{display}</h2>}
           </div>
           <div className="pm-sheet-swap">
             <span className="mc-handle pm-sheet-compact">{display} · <span {...usernameMenuProps(name, app.notify)}>{handleOf(name)}</span></span>
@@ -211,10 +216,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, ni
           <div className="pm-sheet-info-content pm-sheet-compact" ref={compactInfo}>
             <section>
               <div className="mc-over">{t('Роли')}</div>
-              <div className="mc-roles">
-                {serverOwner && <span className="mc-role owner-role">{t('Владелец')}</span>}
-                <span className="mc-role"><i style={{ background: 'var(--role-everyone, #5c7590)' }} />@everyone</span>
-              </div>
+              <MemberRoles name={name} roles={app.server.roles} owner={serverOwner} />
             </section>
             {sheetSince && <section>
               <div className="mc-over">{t('На сервере с')}</div>

@@ -1,11 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { haptic } from '../../shared/haptic';
 import { Icon } from '../../shared/icons';
 import { firstPhotoUrl, handleOf, isCallMessage, isUnreadMessage, type Attachment, type ChatMessage } from '../../shared/model';
 import { MemberJoined, WelcomeMessage } from './WelcomeMessage';
 import { Avatar } from '../../shared/ui/Avatar';
-import { Nick, useDisplayName } from '../members/Nick';
+import { Nick, ServerNamesContext, useDisplayName } from '../members/Nick';
 import { userMenuProps } from '../members/userMenu';
 import { unreadCount } from './unread';
 import { easing, scrollEase, stopEase, stopNativeMomentum } from '../../shared/scroll';
@@ -101,7 +101,7 @@ export interface MessageActions {
 }
 
 // lang is passed only so the memoized list re-renders on a language switch
-type ListProps = { direct?: boolean; preview?: boolean; messages: ChatMessage[]; me: string; empty: ReactNode; room?: string; lang?: string; sent?: { room: string }; onResult?: (id: ChatMessage['id']) => void; searchQuery?: string } & MessageActions;
+type ListProps = { direct?: boolean; preview?: boolean; messages: ChatMessage[]; me: string; empty: ReactNode; historyIntro?: ReactNode; room?: string; lang?: string; sent?: { room: string }; onResult?: (id: ChatMessage['id']) => void; searchQuery?: string } & MessageActions;
 
 /**
  * Messages rendered at once and added per step when scrolled to the top. The rest of loaded history stays
@@ -140,6 +140,16 @@ export function dropSpot(room: string) {
 }
 /** How far above the top of the input a message has to come to count as read, px. */
 const READ_EDGE_TOLERANCE = 2;
+
+function visibleFeedBounds(el: HTMLElement) {
+  const box = el.getBoundingClientRect();
+  const { paddingTop, paddingBottom } = getComputedStyle(el);
+  const field = el.parentElement?.querySelector<HTMLElement>(':scope > .composer .field');
+  const fieldTop = field?.getBoundingClientRect().top;
+  const top = box.top + parseFloat(paddingTop);
+  const bottom = Math.min(box.bottom - parseFloat(paddingBottom), fieldTop ?? box.bottom);
+  return { box, top, bottom, fieldTop };
+}
 /** Pages of older history loaded at most to find a saved spot after a reload. */
 const SEEK_PAGES = 8;
 const SKELETON_WIDTHS = [132, 178, 116, 218, 164, 258, 204, 148];
@@ -231,6 +241,7 @@ function MessageListImpl({
   preview,
   me,
   empty,
+  historyIntro,
   onMenu,
   onReply,
   onReact,
@@ -257,6 +268,7 @@ function MessageListImpl({
   searchQuery,
 }: ListProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const { colors: roleColors } = useContext(ServerNamesContext);
   // Rendered window of loaded history, from id floor to id ceil (null: up to the newest).
   // Every insertion into a long list made the browser restyle the whole page and scrolling stuttered on phones.
   // Ids instead of indexes, so messages loaded above or arriving below do not shift the window.
@@ -480,7 +492,17 @@ function MessageListImpl({
     if (!t) return;
     const cur = t.offsetHeight;
     const overflow = el.scrollHeight - cur > el.clientHeight + 1;
-    const h = overflow && !moreRef.current ? Math.round(el.clientHeight * 0.4) : 0;
+    let h = 0;
+    if (overflow && !moreRef.current) {
+      h = Math.round(el.clientHeight * 0.4);
+      if (el.matches('.direct-call-half + .chat .chat-scroll')) {
+        const { top, bottom } = visibleFeedBounds(el);
+        const first = el.querySelector<HTMLElement>(':scope > [data-mid]');
+        // A date divider can sit between the spacer and the first message.
+        const beforeFirst = first ? Math.max(0, first.offsetTop - t.offsetTop - cur) : 0;
+        h = Math.max(0, Math.round((bottom - top) / 2 - beforeFirst));
+      }
+    }
     if (h === cur) return;
     t.style.height = h + 'px';
     if (!stick.current) el.scrollTop += h - cur;
@@ -654,16 +676,12 @@ function MessageListImpl({
       raf.current = 0;
       const el = ref.current;
       if (!el || screenMoving(el)) return;
-      const box = el.getBoundingClientRect();
-      const cs = getComputedStyle(el);
-      const top = box.top + parseFloat(cs.paddingTop || '0');
+      const { box, top, bottom, fieldTop } = visibleFeedBounds(el);
       floatDay(el, box, top);
-      const field = el.parentElement?.querySelector<HTMLElement>(':scope > .composer .field');
-      const bottom = Math.min(box.bottom - parseFloat(cs.paddingBottom || '0'), field?.getBoundingClientRect().top ?? box.bottom);
       // not before the first screen is placed: it may flash at the end and would mark everything read
       if (onSeenRef.current && placed.current === room && box.height > 0) {
         // Read visible rows up to the composer edge, allowing fractional layout and scroll rounding.
-        const cut = Math.min(field?.getBoundingClientRect().top ?? bottom, box.bottom);
+        const cut = Math.min(fieldTop ?? bottom, box.bottom);
         const rows = el.querySelectorAll<HTMLElement>(':scope > [data-mid]');
         for (let i = rows.length - 1; i >= 0; i--) {
           const r = rows[i].getBoundingClientRect();
@@ -913,7 +931,7 @@ function MessageListImpl({
   const flashed = useRef<number | null>(null);
   /** The jump being carried out: once taken it runs to the end however long the window takes to reach its message. */
   const jumping = useRef<number | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     // The effect reruns while the window moves (also when "Down" is pressed right after): a jump that is done must not
     // move the window back to its message or scroll to it again, or "Down" stopped halfway or the list came back.
     if (!focus || flashed.current === focus.n) return;
@@ -938,6 +956,18 @@ function MessageListImpl({
     if (!row) return;
     flashed.current = focus.n;
     stick.current = false;
+    const highlight = row.querySelector<HTMLElement>(':scope > .bubble > .bubble-jump-ring, :scope > .sys-note');
+    if (highlight) {
+      row.classList.remove('flash');
+      void highlight.offsetWidth;
+      row.classList.add('flash');
+      const off = (e: AnimationEvent) => {
+        if (e.target !== highlight || !['hl-fade', 'sys-flash'].includes(e.animationName)) return;
+        row.classList.remove('flash');
+        highlight.removeEventListener('animationend', off);
+      };
+      highlight.addEventListener('animationend', off);
+    }
     // Only the list scrolls: scrollIntoView also moved the phone stage sideways and broke the swipes.
     const el = ref.current!;
     const belowCall = el.parentElement?.previousElementSibling?.classList.contains('direct-call-half');
@@ -958,16 +988,6 @@ function MessageListImpl({
       }
       return el.scrollTop + r.top + r.height / 2 - middle;
     });
-    // The class comes off when the fade ends rather than on a timer a rerun would cancel (that left the ring standing).
-    row.classList.remove('flash');
-    void row.offsetWidth;
-    row.classList.add('flash');
-    const off = (e: AnimationEvent) => {
-      if (e.target !== row || e.animationName !== 'hl-fade') return;
-      row.classList.remove('flash');
-      row.removeEventListener('animationend', off);
-    };
-    row.addEventListener('animationend', off);
   }, [focus, firstIdx, endIdx]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cancelPress = () => {
@@ -1193,6 +1213,7 @@ function MessageListImpl({
       return;
     }
     const mine = m.user === me;
+    const replyRoleColor = !mine && !reply?.deleted && reply?.user ? roleColors.get(reply.user) : undefined;
     const link = m.content ? firstLink(m.content) : null;
     const isSel = !!selected?.has(String(m.id));
     const read = mine && Number(m.id) <= readUpTo;
@@ -1278,6 +1299,7 @@ function MessageListImpl({
             <button
               type="button"
               className={'msg-reply' + (reply.deleted ? ' gone' : '') + (replyPhoto ? ' has-thumb' : '')}
+              style={replyRoleColor ? { '--reply-role-color': replyRoleColor } as CSSProperties : undefined}
               onClick={(e) => {
                 e.stopPropagation();
                 if (!selecting && !reply.deleted) onJump?.(reply.id);
@@ -1332,6 +1354,7 @@ function MessageListImpl({
     );
   });
 
+  const intro = ready && !more && !hidden ? historyIntro : undefined;
   return (
     <div
       className="chat-scroll"
@@ -1380,6 +1403,7 @@ function MessageListImpl({
       }}
     >
       <div className="chat-head-room" ref={head} aria-hidden />
+      {intro}
       {!hidden && (loadingOlder || olderError) && messages.length > 0 && (
         <div className="chat-older" aria-live="polite">
           {olderError ? <button type="button" className="btn-chip" onClick={onOlder}>{t('Повторить')}</button> : preview ? <i className="conn-spin" /> : <MessageSkeletons direct={direct} />}
@@ -1389,7 +1413,7 @@ function MessageListImpl({
       {messages.length ? (
         items
       ) : ready ? (
-        <div className="empty-state">{empty}</div>
+        <div className={'empty-state' + (intro ? ' direct-chat-empty' : '')}>{empty}</div>
       ) : (
         // Until the history arrives: a welcome or "connecting" text flashed here before the first messages.
         <div className="chat-older chat-wait" aria-hidden>

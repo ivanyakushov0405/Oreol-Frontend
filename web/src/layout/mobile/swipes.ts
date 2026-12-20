@@ -68,7 +68,7 @@ const shift = (list: Iterable<HTMLElement>, v: string | null, tr = 'none') => {
     else (n.style.setProperty('transform', v, 'important'), n.style.setProperty('transition', tr, 'important'));
   }
 };
-const SKIP = 'input, textarea, select, [contenteditable], .composer-photos, .ci-full:not([data-edge]), .tabbar, .m-call, .m-call-pill, .direct-call-divider, .member-card, .popover-backdrop, .msg-menu, .m-menu, .dialog';
+const SKIP = 'input, textarea, select, [contenteditable], .composer-photos, .ci-full:not([data-edge]), .tabbar, .m-call, .m-call-pill, .direct-call-divider, .member-card, .popover-backdrop, .msg-menu, .m-menu, .dialog, .role-grip';
 
 export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
   const o = useRef(opts);

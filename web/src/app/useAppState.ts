@@ -3,7 +3,7 @@ import { useChat } from '../features/chat/useChat';
 import { IS_MOBILE_DEVICE, savedVoice, useVoice, useVoiceRoster, type RosterEntry, type VoicePeer } from '../features/voice/useVoice';
 import { api, putUser, putUsers, refreshUsers, type Me, type Member } from '../shared/api';
 import type { Channel, Server, ServerId, Status } from '../shared/model';
-import { SERVER_MEMBER_REMOVED, SERVER_NICKNAME_CHANGED, type ServerMemberRemoved, type ServerNicknameChange } from '../shared/model';
+import { OWNER_ROLE_COLOR, SERVER_MEMBER_REMOVED, SERVER_NICKNAME_CHANGED, type ServerMemberRemoved, type ServerNicknameChange } from '../shared/model';
 import { useToast, type ToastKind } from '../shared/ui/Toast';
 import { t } from '../shared/i18n';
 import { useServerUnread } from '../features/servers/serverUnread';
@@ -226,9 +226,21 @@ export function useAppState(
   const bootMembers = useRef(initialMembers?.serverId);
   const memberRequests = useRef(new Set<string>());
   const memberRows = memberCache[serverId];
-  const serverNicknames = useMemo(() => new Map(
-    (memberRows ?? []).map((member) => [member.username, member.serverNickname ?? '']),
-  ), [memberRows]);
+  const serverNames = useMemo(() => {
+    const nicknames = new Map<string, string>();
+    const colors = new Map<string, string>();
+    for (const role of server.roles ?? []) {
+      for (const username of role.members) {
+        if (!colors.has(username)) colors.set(username, role.color);
+      }
+    }
+    for (const member of memberRows ?? []) {
+      nicknames.set(member.username, member.serverNickname ?? '');
+      if (member.serverOwner) colors.set(member.username, OWNER_ROLE_COLOR);
+    }
+    if (server.ownerId === me.id) colors.set(name, OWNER_ROLE_COLOR);
+    return { nicknames, colors };
+  }, [memberRows, me.id, name, server.ownerId, server.roles]);
   const [nicknameServer, setNicknameServer] = useState<Server | null>(null);
   useEffect(() => {
     const update = (event: Event) => {
@@ -482,7 +494,8 @@ export function useAppState(
     voiceSourceOf,
     voiceWhere,
     members,
-    serverNicknames,
+    serverNicknames: serverNames.nicknames,
+    serverNames,
     nicknameServer,
     setNicknameServer,
     membersOnline,

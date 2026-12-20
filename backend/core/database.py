@@ -151,6 +151,12 @@ def init_auth_db():
             PRIMARY KEY (user_id, friend_id),
             CHECK (user_id != friend_id)
         );
+        CREATE TABLE IF NOT EXISTS user_blocks (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            PRIMARY KEY (user_id, blocked_id),
+            CHECK (user_id != blocked_id)
+        );
         """
     )
     # sessions expire by last use
@@ -209,6 +215,33 @@ def init_servers_db():
             joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (server_id, user_id)
         );
+        CREATE TABLE IF NOT EXISTS server_roles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (server_id, id)
+        );
+        CREATE TABLE IF NOT EXISTS server_role_members (
+            server_id TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            role_id INTEGER NOT NULL,
+            PRIMARY KEY (server_id, user_id, role_id),
+            FOREIGN KEY (server_id, user_id) REFERENCES server_members(server_id, user_id) ON DELETE CASCADE,
+            FOREIGN KEY (server_id, role_id) REFERENCES server_roles(server_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS server_role_members_by_role ON server_role_members(server_id, role_id);
+        CREATE TRIGGER IF NOT EXISTS delete_server_member_roles AFTER DELETE ON server_members BEGIN
+            DELETE FROM server_role_members WHERE server_id = OLD.server_id AND user_id = OLD.user_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS delete_server_role_members AFTER DELETE ON server_roles BEGIN
+            DELETE FROM server_role_members WHERE server_id = OLD.server_id AND role_id = OLD.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS delete_server_roles AFTER DELETE ON servers BEGIN
+            DELETE FROM server_role_members WHERE server_id = OLD.id;
+            DELETE FROM server_roles WHERE server_id = OLD.id;
+        END;
         CREATE TABLE IF NOT EXISTS server_members_opt_out (
             server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -228,6 +261,8 @@ def init_servers_db():
         );
         """
     )
+    if "position" not in {r["name"] for r in conn.execute("PRAGMA table_info(server_roles)")}:
+        conn.execute("ALTER TABLE server_roles ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
     server_cols = {r["name"] for r in conn.execute("PRAGMA table_info(servers)")}
     if "welcome_template" not in server_cols:
         conn.execute("ALTER TABLE servers ADD COLUMN welcome_template TEXT NOT NULL DEFAULT ''")
@@ -433,6 +468,17 @@ def member_direct_chat(conn, user_id: int, room: str):
 
 def member_chat(conn, user_id: int, room: str):
     return member_direct_chat(conn, user_id, room) if room.startswith("dm-") else member_channel(conn, user_id, room)
+
+
+DIRECT_BLOCKED_ERROR = "Связь с собеседником недоступна"
+
+
+def direct_chat_blocked(conn, chat) -> bool:
+    first, second = chat["first_id"], chat["second_id"]
+    return conn.execute(
+        "SELECT 1 FROM user_blocks WHERE (user_id, blocked_id) IN ((?, ?), (?, ?)) LIMIT 1",
+        (first, second, second, first),
+    ).fetchone() is not None
 
 
 def member_voice(conn, user_id: int, server_id: str, room: str | None):

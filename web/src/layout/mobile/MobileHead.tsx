@@ -1,5 +1,5 @@
 import { springNavigate, springPointerDown, springPress } from '../../shared/ui/press';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Icon, type IconName } from '../../shared/icons';
 import { t } from '../../shared/i18n';
 
@@ -7,10 +7,12 @@ export function Head({
   title,
   sub,
   onBack,
+  backBadge,
   avatar,
   icon,
   actions,
   actionsHidden,
+  trailingAction,
   swapKey,
   fromTitle,
   onTitle,
@@ -18,16 +20,19 @@ export function Head({
   title: string;
   sub?: React.ReactNode;
   onBack: () => void;
+  backBadge?: React.ReactNode;
   avatar?: React.ReactNode;
   icon?: IconName;
   actions?: React.ReactNode;
   actionsHidden?: boolean;
+  trailingAction?: React.ReactNode;
   swapKey?: string;
   fromTitle?: string;
   /** Makes the title pill a button (chat info). */
   onTitle?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const backBadgeId = useId();
   const last = useRef({ key: swapKey, title, icon });
   const [ghost, setGhost] = useState<{ title: string; icon?: IconName } | null>(fromTitle ? { title: fromTitle } : null);
   const [bump, setBump] = useState(1);
@@ -54,8 +59,10 @@ export function Head({
   const swapIn = bump > 1 || ghost ? ' sw-in' : '';
   return (
     <div className={'m-head' + (pop ? ' pop' : '')} ref={ref}>
-      <button className={'pill-btn glass' + bumpCls} onPointerDown={(e) => springPointerDown(e, e.currentTarget)} onClick={(e) => springNavigate(e, onBack)} title={t('Назад')}>
+      <button className={'pill-btn glass' + bumpCls} onPointerDown={(e) => springPointerDown(e, e.currentTarget)} onClick={(e) => springNavigate(e, onBack)}
+        title={t('Назад')} aria-label={t('Назад')} aria-describedby={backBadge ? backBadgeId : undefined}>
         <Icon name="back" size={24} />
+        {backBadge && <span className="back-badge" id={backBadgeId}>{backBadge}</span>}
       </button>
       <div
         className={'title-pill glass' + bumpCls + (onTitle ? ' tappable' : '')}
@@ -103,6 +110,7 @@ export function Head({
           {actions}
         </div>
       )}
+      {trailingAction}
     </div>
   );
 }

@@ -4,7 +4,7 @@ from contextlib import closing
 
 from backend.media.attachments import MAX_PHOTOS, attachments_of, drop_attachments, media_url, purge_s3_keys
 from backend.core.config import DB_NAME
-from backend.core.database import db, member_chat, welcome_room
+from backend.core.database import db, direct_chat_blocked, member_chat, welcome_room
 from backend.core.text import to_iso
 
 def purge_room(room_name: str) -> tuple[list[int], list[str]]:
@@ -209,7 +209,11 @@ def save_message_v2(
     if connection is None:
         conn.execute("BEGIN IMMEDIATE")
     channel = member_chat(conn, owner_id, room) if owner_id is not None else None
-    if owner_id is not None and (not channel or ("server_id" in channel.keys() and room == welcome_room(channel["server_id"]))):
+    if owner_id is not None and (
+        not channel
+        or (room.startswith("dm-") and direct_chat_blocked(conn, channel))
+        or ("server_id" in channel.keys() and room == welcome_room(channel["server_id"]))
+    ):
         if connection is None:
             conn.close()
         return None

@@ -21,6 +21,17 @@ export interface Category {
   base?: 'text' | 'voice' | null;
 }
 
+export interface ServerRole {
+  id: number;
+  name: string;
+  color: string;
+  members: string[];
+}
+
+export const OWNER_ROLE_COLOR = 'var(--accent-cyan-text)';
+export const EVERYONE_ROLE_NAME = 'everyone';
+export const EVERYONE_ROLE_DOT_COLOR = 'var(--role-everyone, #5c7590)';
+
 export interface Server {
   id: string;
   short: string;
@@ -35,6 +46,7 @@ export interface Server {
   categories: Category[];
   welcomeTemplate?: string;
   memberCount?: number;
+  roles?: ServerRole[];
   rootOrder?: string[];
   channels: Channel[];
 }

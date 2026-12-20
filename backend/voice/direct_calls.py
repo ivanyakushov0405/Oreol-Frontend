@@ -9,7 +9,7 @@ from fastapi import WebSocket
 from backend.chat.messages import save_system_message, update_call_message
 from backend.chat.presence import hub
 from backend.core.config import LK_API_KEY, LK_API_SECRET
-from backend.core.database import db, member_direct_chat
+from backend.core.database import DIRECT_BLOCKED_ERROR, db, direct_chat_blocked, member_direct_chat
 
 
 @dataclass
@@ -177,6 +177,8 @@ async def handle_call(user, ws, data):
             chat = member_direct_chat(conn, uid, str(data.get("room") or ""))
             if not chat:
                 return await emit(ws, "error", reason="Личный чат не найден")
+            if direct_chat_blocked(conn, chat):
+                return await emit(ws, "error", reason=DIRECT_BLOCKED_ERROR)
             peer = chat["second_id"] if uid == chat["first_id"] else chat["first_id"]
             recipient = conn.execute("SELECT username, status FROM users WHERE id = ?", (peer,)).fetchone()
         call = rooms.get(chat["room"])
@@ -204,6 +206,10 @@ async def handle_call(user, ws, data):
         if not call or call.id != data.get("id") or uid not in call.names:
             return
     if action == "accept":
+        with closing(db()) as conn:
+            chat = member_direct_chat(conn, uid, call.room)
+            if not chat or direct_chat_blocked(conn, chat):
+                return await emit(ws, "error", reason=DIRECT_BLOCKED_ERROR)
         if calls.get(uid) is call:
             previous = call.sockets[uid]
             call.sockets[uid] = ws

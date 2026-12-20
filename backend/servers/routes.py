@@ -1,7 +1,8 @@
 import re
 import secrets
+from typing import Annotated
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Path, Request, HTTPException
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 
@@ -60,10 +61,25 @@ def server_json(conn, srv) -> dict:
         "ownerId": srv["owner_id"],
         "welcomeTemplate": srv["welcome_template"],
         "memberCount": conn.execute("SELECT COUNT(*) FROM server_members WHERE server_id = ?", (srv["id"],)).fetchone()[0],
+        "roles": server_roles_json(conn, srv["id"]),
         "categories": [{"id": g["id"], "name": g["name"], "base": g["base"]} for g in categories],
         "channels": [channel_json(c) for c in channels],
         "rootOrder": [r["key"] for r in roots],
     }
+
+
+def server_roles_json(conn, server_id: str) -> list[dict]:
+    roles = {}
+    for row in conn.execute(
+        "SELECT r.id, r.name, r.color, u.username FROM server_roles r "
+        "LEFT JOIN server_role_members rm ON rm.server_id = r.server_id AND rm.role_id = r.id "
+        "LEFT JOIN users u ON u.id = rm.user_id WHERE r.server_id = ? ORDER BY r.position, r.id, u.username",
+        (server_id,),
+    ):
+        role = roles.setdefault(row["id"], {"id": row["id"], "name": row["name"], "color": row["color"], "members": []})
+        if row["username"] is not None:
+            role["members"].append(row["username"])
+    return list(roles.values())
 
 
 @router.get("/api/servers")
@@ -484,6 +500,148 @@ async def server_members(server_id: str, request: Request):
     members = server_member_rows(conn, srv)
     conn.close()
     return {"members": members}
+
+
+ROLE_COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
+RoleId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+
+
+@router.post("/api/servers/{server_id}/roles", status_code=201)
+async def server_role_create(server_id: str, request: Request):
+    return await save_server_role(server_id, request)
+
+
+@router.put("/api/servers/{server_id}/roles/order")
+async def server_roles_reorder(server_id: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    order = (await json_body(request)).get("roles")
+    conn = db()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            srv = member_server(conn, user["id"], server_id)
+            if not srv or srv["owner_id"] != user["id"]:
+                return JSONResponse({"error": "Управлять ролями может только владелец сервера"}, status_code=403)
+            ids = {row["id"] for row in conn.execute("SELECT id FROM server_roles WHERE server_id = ?", (server_id,))}
+            if (not isinstance(order, list) or len(order) != len(ids)
+                    or any(type(role_id) is not int for role_id in order) or set(order) != ids):
+                return JSONResponse({"error": "Список ролей изменился. Обновите страницу"}, status_code=409)
+            conn.executemany(
+                "UPDATE server_roles SET position = ? WHERE server_id = ? AND id = ?",
+                ((position, server_id, role_id) for position, role_id in enumerate(order)),
+            )
+            result = server_json(conn, srv)
+    finally:
+        conn.close()
+    await hub.send_members(server_id, {"type": "server", "server": result})
+    return {"server": result}
+
+
+@router.patch("/api/servers/{server_id}/roles/{role_id}")
+async def server_role_update(server_id: str, role_id: RoleId, request: Request):
+    return await save_server_role(server_id, request, role_id)
+
+
+@router.delete("/api/servers/{server_id}/roles/{role_id}")
+async def server_role_delete(server_id: str, role_id: RoleId, request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    conn = db()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            srv = member_server(conn, user["id"], server_id)
+            if not srv or srv["owner_id"] != user["id"]:
+                return JSONResponse({"error": "Управлять ролями может только владелец сервера"}, status_code=403)
+            deleted = conn.execute(
+                "DELETE FROM server_roles WHERE server_id = ? AND id = ?", (server_id, role_id)
+            ).rowcount
+            if not deleted:
+                return JSONResponse({"error": "Роль не найдена"}, status_code=404)
+            result = server_json(conn, srv)
+    finally:
+        conn.close()
+    await hub.send_members(server_id, {"type": "server", "server": result})
+    return {"server": result}
+
+
+async def save_server_role(server_id: str, request: Request, role_id: int | None = None):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    data = await json_body(request)
+    raw_name, color = data.get("name"), data.get("color")
+    name = " ".join(clean_text(raw_name).split()) if isinstance(raw_name, str) else ""
+    conn = db()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            srv = member_server(conn, user["id"], server_id)
+            if not srv or srv["owner_id"] != user["id"]:
+                return JSONResponse({"error": "Управлять ролями может только владелец сервера"}, status_code=403)
+            if not 1 <= len(name) <= 32 or "\x00" in name:
+                return field_error("Название роли должно содержать от 1 до 32 символов")
+            if name.casefold() == "@everyone":
+                return field_error("Название @everyone зарезервировано")
+            if not isinstance(color, str) or not ROLE_COLOR_RE.fullmatch(color):
+                return JSONResponse({"error": "Некорректный цвет роли"}, status_code=400)
+            if role_id is None:
+                position = conn.execute(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM server_roles WHERE server_id = ?", (server_id,)
+                ).fetchone()[0]
+                role_id = conn.execute(
+                    "INSERT INTO server_roles (server_id, name, color, position) VALUES (?, ?, ?, ?)",
+                    (server_id, name, color.lower(), position),
+                ).lastrowid
+            else:
+                updated = conn.execute(
+                    "UPDATE server_roles SET name = ?, color = ? WHERE server_id = ? AND id = ?",
+                    (name, color.lower(), server_id, role_id),
+                ).rowcount
+                if not updated:
+                    return JSONResponse({"error": "Роль не найдена"}, status_code=404)
+            result = server_json(conn, srv)
+    finally:
+        conn.close()
+    await hub.send_members(server_id, {"type": "server", "server": result})
+    return {"server": result, "roleId": role_id}
+
+
+@router.put("/api/servers/{server_id}/roles/{role_id}/members/{username}")
+@router.delete("/api/servers/{server_id}/roles/{role_id}/members/{username}")
+async def server_role_member(server_id: str, role_id: RoleId, username: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    conn = db()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            srv = member_server(conn, user["id"], server_id)
+            if not srv or srv["owner_id"] != user["id"]:
+                return JSONResponse({"error": "Управлять ролями может только владелец сервера"}, status_code=403)
+            if not conn.execute("SELECT 1 FROM server_roles WHERE server_id = ? AND id = ?", (server_id, role_id)).fetchone():
+                return JSONResponse({"error": "Роль не найдена"}, status_code=404)
+            member = conn.execute(
+                "SELECT m.user_id FROM server_members m JOIN users u ON u.id = m.user_id "
+                "WHERE m.server_id = ? AND u.username = ?",
+                (server_id, username),
+            ).fetchone()
+            if not member:
+                return JSONResponse({"error": "Участник сервера не найден"}, status_code=404)
+            params = (server_id, member["user_id"], role_id)
+            if request.method == "PUT":
+                conn.execute("INSERT OR IGNORE INTO server_role_members (server_id, user_id, role_id) VALUES (?, ?, ?)", params)
+            else:
+                conn.execute("DELETE FROM server_role_members WHERE server_id = ? AND user_id = ? AND role_id = ?", params)
+            result = server_json(conn, srv)
+    finally:
+        conn.close()
+    await hub.send_members(server_id, {"type": "server", "server": result})
+    return {"server": result}
 
 
 @router.get("/api/servers/{server_id}/nickname")

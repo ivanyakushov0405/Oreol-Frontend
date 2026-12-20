@@ -10,7 +10,7 @@ from backend.accounts.auth import SESSION_COOKIE, current_user, public_user, sam
 from backend.chat.messages import delete_room_data, reply_text, save_message_v2
 from backend.media.attachments import purge_s3_keys
 from backend.chat.presence import hub
-from backend.core.database import db, member_direct_chat, member_server
+from backend.core.database import DIRECT_BLOCKED_ERROR, db, direct_chat_blocked, member_direct_chat, member_server
 from backend.core.text import to_iso
 
 from backend.voice.direct_calls import calls, end_after_disconnect, handle_call, restore_calls
@@ -58,6 +58,13 @@ async def direct_chat_events(websocket: WebSocket):
             asyncio.create_task(end_after_disconnect(call, uid, websocket))
 
 
+COMMON_SERVERS_COUNT = (
+    "SELECT COUNT(*) FROM server_members mine "
+    "JOIN server_members peer ON peer.server_id = mine.server_id "
+    "WHERE mine.user_id = ? AND peer.user_id = "
+)
+
+
 @router.get("/api/direct-chats")
 def direct_chats(request: Request):
     user = current_user(request)
@@ -67,11 +74,16 @@ def direct_chats(request: Request):
     with closing(db()) as conn:
         rows = conn.execute(
             "SELECT d.room, u.*, s.pinned, m.content, m.id AS message_id, m.timestamp, m.username AS author, "
+            f"({COMMON_SERVERS_COUNT}u.id) AS common_servers, "
+            "b.user_id IS NOT NULL AS blocked_by_me, "
+            "(b.user_id IS NOT NULL OR reverse_block.user_id IS NOT NULL) AS messaging_blocked, "
             "COALESCE(peer_read.last_id >= m.id, 0) AS peer_read, "
             "(SELECT COUNT(*) FROM messages unread WHERE unread.room = d.room AND unread.sys IS NULL "
             "AND unread.username != ? AND unread.id > COALESCE(r.last_id, 0) "
             "AND NOT EXISTS (SELECT 1 FROM message_hidden h WHERE h.user_id = ? AND h.message_id = unread.id)) AS unread "
             "FROM direct_chats d JOIN users u ON u.id = CASE WHEN d.first_id = ? THEN d.second_id ELSE d.first_id END "
+            "LEFT JOIN user_blocks b ON b.user_id = ? AND b.blocked_id = u.id "
+            "LEFT JOIN user_blocks reverse_block ON reverse_block.user_id = u.id AND reverse_block.blocked_id = ? "
             "LEFT JOIN chat_reads r ON r.room = d.room AND r.user_id = ? "
             "LEFT JOIN direct_list_settings s ON s.room = d.room AND s.user_id = ? "
             "LEFT JOIN chat_reads peer_read ON peer_read.room = d.room AND peer_read.user_id = u.id "
@@ -81,11 +93,13 @@ def direct_chats(request: Request):
             "ORDER BY recent.id DESC LIMIT 1) "
             "WHERE ? IN (d.first_id, d.second_id) AND (s.hidden_through IS NULL OR m.id > s.hidden_through) "
             "ORDER BY COALESCE(s.pinned, 0) DESC, m.id DESC, u.username",
-            (user["username"], uid, uid, uid, uid, uid, uid),
+            (uid, user["username"], uid, uid, uid, uid, uid, uid, uid, uid),
         ).fetchall()
         return {"chats": [{
             "room": row["room"], "user": public_user(row), "unread": row["unread"], "timestamp": to_iso(row["timestamp"]),
             "lastMessageId": row["message_id"], "author": row["author"],
+            "commonServers": row["common_servers"],
+            "blockedByMe": bool(row["blocked_by_me"]), "messagingBlocked": bool(row["messaging_blocked"]),
             "read": bool(row["peer_read"]), "pinned": bool(row["pinned"]),
             "preview": reply_text(conn, {"id": row["message_id"], "content": row["content"]}) if row["message_id"] else "",
         } for row in rows]}
@@ -109,9 +123,40 @@ async def open_direct_chat(username: str, request: Request):
         ).rowcount
         room = conn.execute("SELECT room FROM direct_chats WHERE first_id = ? AND second_id = ?", pair).fetchone()["room"]
         restored = conn.execute("UPDATE direct_list_settings SET hidden_through = NULL WHERE room = ? AND user_id = ? AND hidden_through IS NOT NULL", (room, user["id"])).rowcount
+        common_servers = conn.execute(COMMON_SERVERS_COUNT + "?", (user["id"], peer["id"])).fetchone()[0]
+        blocks = {row["user_id"] for row in conn.execute(
+            "SELECT user_id FROM user_blocks WHERE (user_id, blocked_id) IN ((?, ?), (?, ?))",
+            (user["id"], peer["id"], peer["id"], user["id"]),
+        )}
     if created or restored:
         await hub.nudge_unread(room)
-    return {"room": room, "user": public_user(peer)}
+    return {
+        "room": room, "user": public_user(peer), "commonServers": common_servers,
+        "blockedByMe": user["id"] in blocks, "messagingBlocked": bool(blocks),
+    }
+
+
+@router.put("/api/direct-chats/{room}/block")
+@router.delete("/api/direct-chats/{room}/block")
+async def change_direct_block(room: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    uid = user["id"]
+    blocked = request.method == "PUT"
+    with closing(db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        chat = member_direct_chat(conn, uid, room)
+        if not chat:
+            return JSONResponse({"error": "Личный чат не найден"}, status_code=404)
+        peer = chat["second_id"] if chat["first_id"] == uid else chat["first_id"]
+        if blocked:
+            conn.execute("INSERT OR IGNORE INTO user_blocks (user_id, blocked_id) VALUES (?, ?)", (uid, peer))
+        else:
+            conn.execute("DELETE FROM user_blocks WHERE user_id = ? AND blocked_id = ?", (uid, peer))
+        messaging_blocked = direct_chat_blocked(conn, chat)
+    await hub.nudge_unread(room)
+    return {"blockedByMe": blocked, "messagingBlocked": messaging_blocked}
 
 
 @router.put("/api/direct-chats/{room}/list-action/{action}")
@@ -164,8 +209,11 @@ async def invite_friend(server_id: str, room: str, request: Request):
         server = member_server(conn, user["id"], server_id)
         if not server or server["private"]:
             return JSONResponse({"error": "Пригласить друзей можно только на публичный сервер"}, status_code=403)
-        if not member_direct_chat(conn, user["id"], room):
+        chat = member_direct_chat(conn, user["id"], room)
+        if not chat:
             return JSONResponse({"error": "Личный чат не найден"}, status_code=404)
+        if direct_chat_blocked(conn, chat):
+            return JSONResponse({"error": DIRECT_BLOCKED_ERROR}, status_code=403)
         link = str(request.base_url.replace(path=f"/servers/{server_id}"))
         message = save_message_v2(room, user["username"], link, None, owner_id=user["id"], connection=conn)
         if not message:

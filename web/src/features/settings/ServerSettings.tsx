@@ -2,11 +2,12 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { AppState } from '../../app/useAppState';
 import { api, ApiError } from '../../shared/api';
 import { Icon } from '../../shared/icons';
-import { handleOf, SERVER_DELETED, SERVER_LEFT, SERVER_UPDATED, type Server } from '../../shared/model';
+import { EVERYONE_ROLE_NAME, handleOf, SERVER_DELETED, SERVER_LEFT, SERVER_UPDATED, type Server } from '../../shared/model';
 import { Avatar } from '../../shared/ui/Avatar';
 import { Dialog } from '../../shared/ui/Dialog';
 import { HoldButton } from '../../shared/ui/HoldButton';
 import { ServerInvites } from '../servers/ServerInvites';
+import { DisplayName } from '../members/Nick';
 import { ServerCard, ServerCardImages, SERVER_GRADIENTS } from '../servers/ServerCard';
 import { ChannelsSettings } from './ChannelsSettings';
 import { RolesEditor } from './RolesEditor';
@@ -24,7 +25,7 @@ export function ServerSettingsBody({ app, section, onSection }: { app: AppState;
     case 'overview':
       return <ServerOverview key={app.server.id} server={app.server} canEdit={canEdit} {...counts} onEdit={() => onSection('overview-edit')} />;
     case 'roles':
-      return <RolesEditor app={app} />;
+      return <RolesEditor key={app.server.id} app={app} canEdit={canEdit} />;
     case 'members':
       return (
         <div className="card">
@@ -34,7 +35,7 @@ export function ServerSettingsBody({ app, section, onSection }: { app: AppState;
             <div className="list-row" key={m.username}>
               <Avatar name={m.username} size={28} status={m.status} />
               <span className="grow" style={{ color: 'var(--text-primary)' }}>
-                {m.displayName}
+                <DisplayName name={m.username} />
                 {m.username === app.name ? t(' (вы)') : ''}
               </span>
               <span>{handleOf(m.username)}</span>
@@ -61,7 +62,7 @@ function ServerOverview({ server, canEdit, memberCount, onlineCount, onEdit }: {
         <b>{t('Роли')}</b>
         <div className="server-card-roles">
           {canEdit && <span className="owner-role">{t('Владелец')}</span>}
-          <span>@everyone</span>
+          <span>{EVERYONE_ROLE_NAME}</span>
         </div>
       </ServerCard>
       {canEdit && <div className="acc-actions-end server-overview-edit">

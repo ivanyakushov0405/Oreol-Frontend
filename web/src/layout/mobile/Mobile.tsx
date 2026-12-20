@@ -1056,7 +1056,10 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           serverName={app.server.name}
           since={cardMember?.joinedAt ? new Date(cardMember.joinedAt) : new Date()}
           onClose={() => setCard(null)}
-          full={(nicknameEditor) => <ProfileDetails app={app} name={card} sheetSince={cardMember?.joinedAt ?? ''} serverOwner={cardMember?.serverOwner} nicknameEditor={nicknameEditor} onClose={() => setCard(null)} />}
+          full={(sheetNickname) => (
+            <ProfileDetails app={app} name={card} sheetSince={cardMember?.joinedAt ?? ''} serverOwner={cardMember?.serverOwner}
+              sheetNickname={sheetNickname} onClose={() => setCard(null)} />
+          )}
           onProfile={() => {
             const mine = card === app.name;
             setCard(null);

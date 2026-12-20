@@ -225,9 +225,11 @@ function useTileSize(count: number, enabled: boolean, session: number | null) {
   return { ref, size };
 }
 
-export function VoiceStage({ app, mobile, direct, waitingPeer, ringingPeer, ringStartedAt, previewControls, typingPeer, onPersonClick }: {
+export function VoiceStage({ app, mobile, direct, waitingPeer, ringingPeer, ringStartedAt, previewControls, typingPeer, onPersonClick,
+  trackedPeer, onPeerTileChange }: {
   app: AppState; mobile?: boolean; direct?: boolean; waitingPeer?: VoicePeer; previewControls?: ReactNode;
   ringingPeer?: string; ringStartedAt?: number; typingPeer?: string; onPersonClick?: (peer: VoicePeer) => void;
+  trackedPeer?: string; onPeerTileChange?: (visible: boolean) => void;
 }) {
   const v = app.voice;
   const here = direct || app.inVoiceHere;
@@ -252,6 +254,11 @@ export function VoiceStage({ app, mobile, direct, waitingPeer, ringingPeer, ring
   } : undefined;
   const peerTiles = ringingTile ? [ringingTile, ...joinedTiles] : joinedTiles;
   const screenTiles = usePeerAnim(live ? screens : [], (p) => p.identity, direct ? directScope : app.server.id);
+  const hasTrackedTile = trackedPeer !== undefined && (
+    (live || preview.length > 0) && peerTiles.some(({ key }) => key === trackedPeer) ||
+    live && screenTiles.some(({ key }) => key === trackedPeer)
+  );
+  useLayoutEffect(() => onPeerTileChange?.(hasTrackedTile), [onPeerTileChange, hasTrackedTile]);
   const count = peerTiles.length + (live ? screenTiles.length : 0);
   const { ref, size } = useTileSize(count, !direct && !mobile && (live || preview.length > 0), v.startedAt);
   if (!live && preview.length > 0) {

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from backend.media.attachments import MAX_PHOTOS, att_json, drop_attachments, purge_s3_keys
 from backend.accounts.auth import SESSION_COOKIE, current_user, same_origin, unauthorized, user_by_token
-from backend.core.database import db, member_chat, welcome_room
+from backend.core.database import db, direct_chat_blocked, member_chat, welcome_room
 from backend.servers.invites import INVITE_TOKEN_RE
 from backend.chat.messages import (
     MAX_REACTIONS_PER_USER,
@@ -196,6 +196,7 @@ async def api_ws(websocket: WebSocket, room: str):
                         (room, *ids),
                     ).fetchall()
                     conn.close()
+                    forwarded = 0
                     for r in rows:
                         msg = save_message_v2(
                             target,
@@ -208,12 +209,13 @@ async def api_ws(websocket: WebSocket, room: str):
                             copy_attachments_from=r["id"],
                         )
                         if msg:
+                            forwarded += 1
                             await hub.send(target, {"type": "message", "message": msg})
                             if target.startswith("dm-"):
                                 await hub.nudge_unread(target, msg)
                     if not target.startswith("dm-"):
                         await hub.nudge_unread(target)
-                    await websocket.send_json({"type": "forwarded", "to": target, "count": len(rows)})
+                    await websocket.send_json({"type": "forwarded", "to": target, "count": forwarded})
             elif kind == "read":
                 ids = as_ids(data.get("id"))
                 if ids:
@@ -226,6 +228,12 @@ async def api_ws(websocket: WebSocket, room: str):
                         if room.startswith("dm-"):
                             await hub.nudge_unread(room)
             elif kind == "typing":
+                if room.startswith("dm-"):
+                    conn = db()
+                    blocked = direct_chat_blocked(conn, channel)
+                    conn.close()
+                    if blocked:
+                        continue
                 event = {"type": "typing", "user": user}
                 await hub.send(room, event, skip=websocket)
                 if room.startswith("dm-"):

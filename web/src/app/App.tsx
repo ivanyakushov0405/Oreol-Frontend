@@ -8,7 +8,7 @@ import { SettingsScreen } from '../features/settings/SettingsScreen';
 import { UserSettingsBody } from '../features/settings/UserSettings';
 import { USER_NAV, isUserSection, userNavOf, userSectionTitle, type UserSection } from '../features/settings/nav';
 import { UserMenuHost } from '../features/members/userMenu';
-import { ServerNicknamesContext } from '../features/members/Nick';
+import { ServerNamesContext } from '../features/members/Nick';
 import { ServerNicknameDialog } from '../features/members/ServerNickname';
 import { MessageAlerts } from '../features/notifications/notifications';
 import { ProfileHost } from '../features/profile/profile';
@@ -61,7 +61,7 @@ function Shell(props: {
   return (
     <DirectChatsProvider app={app} mobile={mobile}>
       <InviteFriendsHost app={app} />
-      <ServerNicknamesContext.Provider value={app.serverNicknames}>
+      <ServerNamesContext.Provider value={app.serverNames}>
         {!props.servers.length ? <WithoutServers app={app} mobile={mobile}><main className="main glass direct-standalone">
           {mobile && <MobileIncomingCall />}
           <div className="direct-standalone-actions">
@@ -72,7 +72,7 @@ function Shell(props: {
           {mobile ? <DirectConversation app={app} mobile /> : <div className="direct-standalone-room"><DirectConversation app={app} /></div>}
         </main></WithoutServers> : mobile ? <Mobile app={app} onCreateServer={props.onCreateServer} /> : <Desktop app={app} onCreateServer={props.onCreateServer} />}
         <UserMenuHost app={app} />
-      </ServerNicknamesContext.Provider>
+      </ServerNamesContext.Provider>
       <ProfileHost app={app} />
       <ServerNicknameDialog app={app} />
       <MessageAlerts app={app} />

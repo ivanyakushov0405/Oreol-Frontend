@@ -284,6 +284,7 @@ async def account_delete(request: Request):
     conn.execute("DELETE FROM chat_reads WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM message_hidden WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM user_friends WHERE user_id = ? OR friend_id = ?", (row["id"], row["id"]))
+    conn.execute("DELETE FROM user_blocks WHERE user_id = ? OR blocked_id = ?", (row["id"], row["id"]))
     direct_rooms = conn.execute(
         "DELETE FROM direct_chats WHERE ? IN (first_id, second_id) RETURNING room", (row["id"],),
     ).fetchall()

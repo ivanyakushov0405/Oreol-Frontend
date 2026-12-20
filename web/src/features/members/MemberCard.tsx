@@ -2,16 +2,24 @@ import { usernameMenuProps } from './userMenu';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useUser } from '../../shared/api';
 import { Icon } from '../../shared/icons';
-import { handleOf, nameColor, serverBackground, type Server, type Status } from '../../shared/model';
+import { EVERYONE_ROLE_NAME, handleOf, nameColor, serverBackground, type Server, type Status } from '../../shared/model';
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { Modal } from '../../shared/ui/Modal';
 import { ZoomAvatar } from '../chat/Photos';
 import { dateFormat, t } from '../../shared/i18n';
 import type { AppState } from '../../app/useAppState';
-import { useDisplayName } from './Nick';
+import { useDisplayName, useServerNameColor } from './Nick';
+import { MemberRoles } from './MemberRoles';
 import { ServerNicknameForm } from './ServerNickname';
 
 const sinceFmt = dateFormat({ day: 'numeric', month: 'long', year: 'numeric' });
+
+export type SheetNickname = {
+  editor: ReactNode;
+  color: string;
+  expandedName?: string;
+};
+
 /** Parts of the phone sheet that do not drag it: controls and the content panels. Only the sheet's own background drags. */
 const SHEET_NO_DRAG = 'button:not(.sheet-handle), a, input, textarea, select, [role="button"]:not(.sheet-handle), [role="tab"], .mc-avatar, .pm-avatar, .mc-info';
 
@@ -60,7 +68,7 @@ export function MemberCard({
   sheet?: boolean;
   serverIcon?: Pick<Server, 'short' | 'gradient' | 'avatar'>;
   onCall?: () => void;
-  full?: (nicknameEditor: ReactNode) => ReactNode;
+  full?: (nickname: SheetNickname) => ReactNode;
   at: { x: number; y: number };
   since: Date;
   serverName: string;
@@ -71,6 +79,7 @@ export function MemberCard({
   const ref = useRef<HTMLDivElement>(null);
   const profile = useUser(name);
   const display = useDisplayName(name);
+  const nicknameColor = useServerNameColor(name) ?? nameColor(name);
   const canEditNickname = me && app.servers.length > 0;
   const [editingNickname, setEditingNickname] = useState(false);
   const [pos, setPos] = useState({ left: at.x, top: at.y });
@@ -217,7 +226,11 @@ export function MemberCard({
     el.style.setProperty('--sheet-y', open ? `${Math.max(0, dy)}px` : `max(0px, calc(100% - ${h0}px + ${dy}px))`);
     const progress = sheetProgress(dy);
     el.style.setProperty('--sheet-p', String(progress));
-    el.style.setProperty('--sheet-label', progress < .5 ? '0' : '1');
+    const label = progress < .5 ? 'compact' : 'expanded';
+    if (el.dataset.sheetLabel !== label) {
+      el.dataset.sheetLabel = label;
+      el.style.setProperty('--sheet-label', label === 'compact' ? '0' : '1');
+    }
   }
   useLayoutEffect(() => place(drag.current), [sheet, h0, expanded, dragging, dismissal]);
   useLayoutEffect(() => {
@@ -229,7 +242,9 @@ export function MemberCard({
   }, [at.x, at.y]);
   const sinceText = sinceFmt.format(since).replace(t(' г.'), '');
   const NickHeading = sheet ? 'h2' : 'h3';
-  const nicknameEditor = canEditNickname && editingNickname ? (
+  const profileName = profile?.displayName || name;
+  const editing = canEditNickname && editingNickname;
+  const nicknameEditor = editing ? (
     <ServerNicknameForm key={app.serverId} app={app} serverId={app.serverId} inline
       initial={app.serverNicknames.get(name)}
       onClose={() => setEditingNickname(false)} />
@@ -244,7 +259,12 @@ export function MemberCard({
       )}
     </div>
   );
-  const nicknameRow = <div className="mc-nickname-row" style={{ color: nameColor(name) }}>{nicknameEditor}</div>;
+  const nicknameRow = <div className="mc-nickname-row" style={staged ? undefined : { color: nicknameColor }}>{nicknameEditor}</div>;
+  const sheetNickname = {
+    editor: nicknameRow,
+    color: nicknameColor,
+    expandedName: editing || display !== profileName ? profileName : undefined,
+  };
   const body = (
     <div className={'body' + (back && !staged ? ' from-full' : '')}>
       <ZoomAvatar className="mc-avatar" url={profile?.avatar}>
@@ -267,13 +287,7 @@ export function MemberCard({
       <div className="mc-info">
         <section>
           <div className="mc-over">{t('Роли')}</div>
-          <div className="mc-roles">
-            {serverOwner && <span className="mc-role owner-role">{t('Владелец')}</span>}
-            <span className="mc-role">
-              <i style={{ background: 'var(--role-everyone, #5c7590)' }} />
-              @everyone
-            </span>
-          </div>
+          <MemberRoles name={name} roles={app.server.roles} owner={serverOwner} />
         </section>
         <section>
           <div className="mc-over">{t('На сервере с')}</div>
@@ -292,7 +306,7 @@ export function MemberCard({
                 <span>
                   <b>{serverName}</b>
                   <small>
-                    {display} · @everyone
+                    {display} · {EVERYONE_ROLE_NAME}
                   </small>
                 </span>
               </div>
@@ -367,9 +381,9 @@ export function MemberCard({
         )}
         <Banner name={name} />
         {staged ? (
-          <div className="mc-full">{full?.(nicknameRow)}</div>
+          <div className="mc-full">{full?.(sheetNickname)}</div>
         ) : sheet && extras && full ? (
-          <div className="mc-full">{full(nicknameRow)}</div>
+          <div className="mc-full">{full(sheetNickname)}</div>
         ) : (
           body
         )}

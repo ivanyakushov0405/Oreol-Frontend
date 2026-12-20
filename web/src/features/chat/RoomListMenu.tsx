@@ -13,14 +13,14 @@ import { Toggle } from '../settings/Toggle';
 import { haptic } from '../../shared/haptic';
 import { LONG_PRESS_MS } from './mentions';
 
-export type RoomMenuTarget = { room: string; x: number; y: number; joinVoice?: () => void; pinned?: boolean; focusRow?: HTMLElement; deleteOnly?: boolean };
+export type RoomMenuTarget = { room: string; x: number; y: number; joinVoice?: () => void; pinned?: boolean; focusRow?: HTMLElement; previewRow?: HTMLElement; deleteOnly?: boolean };
 
 export async function markRoomRead(room: string) {
   await api(`/api/chat/${encodeURIComponent(room)}/read`, { body: { all: true } });
   window.dispatchEvent(new Event(room.startsWith('dm-') ? DIRECT_CHAT_CHANGED : UNREAD_CHANGED));
 }
 
-export function useRoomMenu(lift = false) {
+export function useRoomMenu({ lift = false, previewOnRightClick = false }: { lift?: boolean; previewOnRightClick?: boolean } = {}) {
   const [menu, setMenu] = useState<RoomMenuTarget>();
   const press = useRef<{ x: number; y: number; timer: number; squeeze: number; row: HTMLElement }>();
   const held = useRef(false);
@@ -61,9 +61,12 @@ export function useRoomMenu(lift = false) {
       }
       held.current = false;
     },
-    onContextMenu(e: React.MouseEvent) {
+    onContextMenu(e: React.MouseEvent<HTMLButtonElement>) {
       e.preventDefault();
-      if (!press.current && !held.current) setMenu({ ...target, x: e.clientX, y: e.clientY });
+      if (press.current || held.current) return;
+      const { pointerType } = e.nativeEvent as PointerEvent;
+      const mouse = pointerType === 'mouse' || (!pointerType && e.button === 2);
+      setMenu({ ...target, x: e.clientX, y: e.clientY, previewRow: previewOnRightClick && mouse ? e.currentTarget : undefined });
     },
   });
   return { menu, setMenu, bindings };
@@ -139,14 +142,15 @@ function ChatPreview({ room, user, glass, open }: { room: string; user: string; 
 
 export function RoomListMenu({ target, close, removed, leaveVoice, onError, preview }: {
   target: RoomMenuTarget; close: () => void; removed?: () => void; leaveVoice?: () => void; onError: (message: string) => void;
-  preview?: { user: string; glass?: boolean; open: () => void };
+  preview?: { user: string; glass?: boolean; open: () => void; request?: () => void };
 }) {
   const { room, x, y, joinVoice, pinned } = target;
   const direct = room.startsWith('dm-');
   const muted = useMuted(room);
   const ref = useRef<HTMLDivElement>(null);
   const focusHost = useRef<HTMLDivElement>(null);
-  const focus = !!target.focusRow && !!preview;
+  const shownPreview = preview && !preview.request ? preview : undefined;
+  const focus = !!target.focusRow && !!shownPreview;
   const armed = useRef(!focus);
   const [choosingScope, setChoosingScope] = useState(!!target.deleteOnly);
   const [both, setBoth] = useState(false);
@@ -154,7 +158,7 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
   const [pos, setPos] = useState({ left: x, top: y });
   useLayoutEffect(() => {
     const element = ref.current;
-    if (preview || !element) return;
+    if (shownPreview || !element) return;
     const position = () => {
       const { offsetWidth: width, offsetHeight: height } = element;
       setPos({ left: Math.max(6, Math.min(x, innerWidth - width - 6)), top: Math.max(6, Math.min(y, innerHeight - height - 6)) });
@@ -164,7 +168,7 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
     observer.observe(element);
     window.addEventListener('resize', position);
     return () => { observer.disconnect(); window.removeEventListener('resize', position); };
-  }, [x, y, choosingScope, !!preview]);
+  }, [x, y, choosingScope, !!shownPreview]);
   useLayoutEffect(() => {
     const row = target.focusRow;
     const host = focusHost.current;
@@ -176,14 +180,18 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
     clone.inert = true;
     host.replaceChildren(clone);
     const destination = host.getBoundingClientRect();
-    clone.animate([
-      { transform: `translate(${rect.left - destination.left}px, ${rect.top - destination.top}px) scale(${rect.width / destination.width || 1}, ${rect.height / destination.height || 1})` },
-      { transform: 'scale(1.015)', offset: .7 },
+    const lift = clone.animate([
+      {
+        transform: `translate(${rect.left - destination.left}px, ${rect.top - destination.top}px) scale(${rect.width / destination.width || 1}, ${rect.height / destination.height || 1})`,
+        easing: 'cubic-bezier(.28,.62,.28,1)',
+      },
+      { transform: 'translateY(-5px) scale(1.014)', offset: .8, easing: 'cubic-bezier(.2,.7,.25,1)' },
       { transform: 'none' },
-    ], { duration: 340, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    ], { duration: 500, fill: 'backwards' });
     delete row.dataset.roomPressing;
     row.style.visibility = 'hidden';
     return () => {
+      lift.cancel();
       delete row.dataset.roomPressing;
       row.style.removeProperty('visibility');
     };
@@ -233,11 +241,14 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
       </HoldButton>
     </div>
   </Dialog>;
-  const openPreview = () => { if (armed.current && preview) { close(); preview.open(); } };
-  const actions = <div className={'msg-menu' + (preview ? ' focus room-focus-menu' : '')} role="menu" ref={ref} style={preview ? undefined : pos}>
+  const openPreview = () => { if (armed.current && shownPreview) { close(); shownPreview.open(); } };
+  const actions = <div className={'msg-menu' + (shownPreview ? ' focus room-focus-menu' : '')} role="menu" ref={ref} style={shownPreview ? undefined : pos}>
       {joinVoice ? (
         leaveVoice ? item('phone-off', t('Отключиться'), leaveVoice, true) : item('voice', t('Присоединиться'), joinVoice)
       ) : <>
+      {preview?.request && <button type="button" role="menuitem" className="msg-menu-item" onClick={preview.request}>
+        <Icon name="eye" size={18} /><span>{t('Превью')}</span>
+      </button>}
       {item('check-double', t('Пометить как прочитанные'), () => markRoomRead(room))}
       {direct && item(pinned ? 'pin-off' : 'pin', pinned ? t('Открепить') : t('Закрепить'), () => change(pinned ? 'unpin' : 'pin'))}
       {item(muted ? 'bell' : 'bell-off', muted ? t('Включить уведомления') : t('Заглушить'), () => setMuted(room, !muted))}
@@ -248,11 +259,13 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
       </>}
     </div>;
   return createPortal(<>
-    <div className={'msg-menu-backdrop' + (preview ? ' msg-focus' : '')} onPointerDown={() => (armed.current = true)} onClick={() => armed.current && close()} onContextMenu={(e) => { e.preventDefault(); if (!focus) close(); }} />
-    {preview ? <div className="room-focus-stack" onPointerDownCapture={() => (armed.current = true)} onContextMenu={(e) => e.preventDefault()}>
+    <div className={'msg-menu-backdrop' + (shownPreview ? ' msg-focus' : '') + (focus ? ' room-focus-lift' : '')}
+      onPointerDown={() => (armed.current = true)} onClick={() => armed.current && close()} onContextMenu={(e) => { e.preventDefault(); if (!focus) close(); }} />
+    {shownPreview ? <div className={'room-focus-stack' + (focus ? ' room-focus-lift' : '')}
+      onPointerDownCapture={() => (armed.current = true)} onContextMenu={(e) => e.preventDefault()}>
       <div className="room-focus-card">
         {focus && <div ref={focusHost} className="room-focus-row" aria-hidden="true" />}
-        <ChatPreview key={room} room={room} user={preview.user} glass={preview.glass} open={openPreview} />
+        <ChatPreview key={room} room={room} user={shownPreview.user} glass={shownPreview.glass} open={openPreview} />
       </div>
       {actions}
     </div> : actions}

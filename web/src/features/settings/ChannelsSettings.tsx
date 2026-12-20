@@ -6,6 +6,7 @@ import { Icon } from '../../shared/icons';
 import { t } from '../../shared/i18n';
 import { localizeServer, SERVER_UPDATED, type Category, type Channel, type Server } from '../../shared/model';
 import { Dialog } from '../../shared/ui/Dialog';
+import { HoldButton } from '../../shared/ui/HoldButton';
 import { channelGroups } from '../servers/ChannelList';
 import { CreateChannelDialog, DeleteChannelDialog, RenameChannelDialog } from '../servers/CreateChannel';
 
@@ -332,6 +333,7 @@ function DeleteCategoryDialog({ app, cat, onClose }: { app: AppState; cat: Categ
   const [error, setError] = useState('');
   const remove = async () => {
     setBusy(true);
+    setError('');
     try {
       const r = await api<{ server: Server }>(`/api/servers/${encodeURIComponent(app.server.id)}/categories/${cat.id}`, { method: 'DELETE' });
       window.dispatchEvent(new CustomEvent<Server>(SERVER_UPDATED, { detail: r.server }));
@@ -352,10 +354,10 @@ function DeleteCategoryDialog({ app, cat, onClose }: { app: AppState; cat: Categ
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             {t('Отмена')}
           </button>
-          <button type="button" className="btn btn-primary btn-trash" disabled={busy} onClick={() => void remove()}>
+          <HoldButton onDone={remove} disabled={busy}>
             <Icon name="trash" size={20} />
             {t('Удалить категорию')}
-          </button>
+          </HoldButton>
         </div>
       </div>
     </Dialog>

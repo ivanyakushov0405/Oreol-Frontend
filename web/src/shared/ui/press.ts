@@ -34,26 +34,15 @@ export function springPointerDown(e: { button: number; isPrimary: boolean }, el:
   springPress(el, strength);
 }
 
-/** A field grows while the pointer is held, without capturing it from the text input. */
-export function liftPointerDown(e: PointerEvent, el: Element) {
-  if (e.button !== 0 || !e.isPrimary) return;
-  const touch = e.pointerType === 'touch';
-  // Keep the text hit target stationary while the browser handles touch selection and paste.
-  if (touch && e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]')) return;
-  const peak = touch || el.closest('.m-app') ? 1.018 : 1.006;
+function startFieldLift(el: Element, peak: number) {
   const transformOrigin = 'center center';
-  liftedFields.get(el)?.();
   const initial = parseFloat(getComputedStyle(el).scale) || 1;
   presses.get(el)?.cancel();
   const lift = el.animate([{ scale: initial, transformOrigin }, { scale: peak, transformOrigin }], {
     duration: 130, easing: 'ease-out', fill: 'forwards',
   });
   presses.set(el, lift);
-  const release = () => {
-    window.removeEventListener('pointerup', end, true);
-    window.removeEventListener('pointercancel', end, true);
-    window.removeEventListener('blur', release);
-    liftedFields.delete(el);
+  return () => {
     // Let even a quick tap reach the full lifted size before returning.
     void lift.finished.then(() => {
       if (presses.get(el) !== lift) return;
@@ -64,7 +53,34 @@ export function liftPointerDown(e: PointerEvent, el: Element) {
       }));
     }, () => undefined);
   };
-  const end = (event: PointerEvent) => { if (event.pointerId === e.pointerId) release(); };
+}
+
+/** A field grows while the pointer is held, or just after a tap on editable text. */
+export function liftPointerDown(e: PointerEvent, el: Element) {
+  if (e.button !== 0 || !e.isPrimary) return;
+  const touch = e.pointerType === 'touch';
+  const editableTouch = touch && e.target instanceof Element && !!e.target.closest('input, textarea, [contenteditable]');
+  const peak = touch || el.closest('.m-app') ? 1.018 : 1.006;
+  liftedFields.get(el)?.();
+  // Keep the text hit target stationary during native selection and paste gestures.
+  if (editableTouch) presses.get(el)?.cancel();
+  const lower = editableTouch ? null : startFieldLift(el, peak);
+  const release = () => {
+    window.removeEventListener('pointerup', end, true);
+    window.removeEventListener('pointercancel', end, true);
+    window.removeEventListener('blur', release);
+    liftedFields.delete(el);
+    lower?.();
+  };
+  const end = (event: PointerEvent) => {
+    if (event.pointerId !== e.pointerId) return;
+    release();
+    if (!editableTouch || event.type !== 'pointerup' || event.timeStamp - e.timeStamp > 350 ||
+      Math.hypot(event.clientX - e.clientX, event.clientY - e.clientY) > 8) return;
+    requestAnimationFrame(() => {
+      if (el.isConnected && !liftedFields.has(el)) startFieldLift(el, peak)();
+    });
+  };
   liftedFields.set(el, release);
   window.addEventListener('pointerup', end, true);
   window.addEventListener('pointercancel', end, true);

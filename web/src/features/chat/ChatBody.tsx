@@ -8,7 +8,7 @@ import { easeOut } from '../../shared/scroll';
 import { Avatar } from '../../shared/ui/Avatar';
 import { liftPointerDown, springNavigate, springPointerDown } from '../../shared/ui/press';
 import { isUnreadMessage, firstPhotoUrl, previewText, REACTIONS, serverBackground, type Channel, type ChatMessage } from '../../shared/model';
-import { DisplayName } from '../members/Nick';
+import { DisplayName, useDisplayName } from '../members/Nick';
 import { openProfile } from '../profile/profile';
 import { useOpenChat } from '../notifications/notifications';
 import { Composer, syncComposerHeight } from './Composer';
@@ -20,6 +20,7 @@ import { firstInvitePath } from './mentions';
 import { loadInvitePreview } from '../servers/inviteLink';
 import type { ServerInvitePreview } from '../servers/ServerCard';
 import { useDirectChats } from './DirectChats';
+import { ForwardTargets, type ForwardTarget } from './ForwardTargets';
 
 type Chat = AppState['general'];
 
@@ -557,8 +558,8 @@ function ChatModeBar({ children }: { children: ReactNode }) {
 /** The last search jump already shown, shared by every mount of the chat view. */
 let jumpDone = 0;
 
-export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader }: {
-  app: AppState; chat: Chat; channel: Channel; compact?: boolean; directPeer?: string; splitHeader?: ReactNode;
+export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader, historyIntro, messagingBlocked }: {
+  app: AppState; chat: Chat; channel: Channel; compact?: boolean; directPeer?: string; splitHeader?: ReactNode; historyIntro?: ReactNode; messagingBlocked?: boolean;
 }) {
   const welcome = !!channel.welcome || (!directPeer && channel.room === `${app.server.id}-welcome`);
   const cls = 'chat' + (app.glassChat ? ' transparent' : '') + (welcome ? ' welcome-chat' : '');
@@ -756,17 +757,8 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
     setSelected(null);
   };
 
-  const { chats: directChats, open: openDirect } = useDirectChats();
-  const targets = app.servers.flatMap((s) =>
-    s.channels.filter((c) => !c.welcome).map((c) => ({
-      room: c.room,
-      server: s,
-      channel: c,
-      label: c.kind === 'voice' ? t('Чат «{0}»', { 0: c.name }) : `#${c.name}`,
-      icon: (c.kind === 'voice' ? 'voice' : 'chats') as IconName,
-    })),
-  );
-  const doForward = (to: (typeof targets)[number] | { room: string; peer: (typeof directChats)[number]['user'] }) => {
+  const { open: openDirect } = useDirectChats();
+  const doForward = (to: ForwardTarget) => {
     if (!fwd) return;
     const ids = [...fwd].sort((a, b) => Number(a) - Number(b));
     const label = 'peer' in to ? to.peer.displayName : `${to.server.name} · ${to.label}`;
@@ -788,12 +780,13 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
   };
 
   const replyTarget = reply ?? editing;
+  const replyName = useDisplayName(reply?.user ?? '');
   const bar = replyTarget ? (
     <div className="composer-bar">
       <Icon name={editing ? 'pencil' : 'reply'} size={18} />
       {firstPhotoUrl(replyTarget.attachments) && <img className="rq-thumb" src={firstPhotoUrl(replyTarget.attachments)} alt="" draggable={false} />}
       <button type="button" className="cb-text" onClick={() => jump(replyTarget.id)}>
-        <b>{editing ? t('Редактирование') : <>{t('Ответ ')}<DisplayName name={replyTarget.user} /></>}</b>
+        <b>{editing ? t('Редактирование') : <>{t('Ответ ')}{replyName}</>}</b>
         <span>{previewText(replyTarget)}</span>
       </button>
       <button type="button" className="icon-btn" title={t('Отменить')} onClick={cancelBar}>
@@ -961,6 +954,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
         key={pinnedView ? 'pinned' : 'all'}
         messages={list}
         direct={!!directPeer}
+        historyIntro={pinnedView ? undefined : historyIntro}
         room={channel.room}
         sent={!pinnedView && sent?.room === channel.room ? sent : undefined}
         me={me}
@@ -973,6 +967,11 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
             <>
               <b>{t('Закреплённых пока нет')}</b>
               {t('Закрепите важное сообщение через меню по правой кнопке или долгому нажатию.')}
+            </>
+          ) : historyIntro ? (
+            <>
+              <b>{t('Здесь пока нет сообщений')}</b>
+              {!messagingBlocked && t('Напишите первым')}
             </>
           ) : (
             <>
@@ -1068,7 +1067,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
       ) : welcome ? null : (
         <Composer
           animateReturn={returningToComposer}
-          placeholder={compact ? t('Сообщение') : t('Написать в {0}', { 0: title })}
+          placeholder={messagingBlocked ? t('Связь с собеседником недоступна') : compact ? t('Сообщение') : t('Написать в {0}', { 0: title })}
           bar={bar}
           seed={seed}
           onCancel={replyTarget ? cancelBar : undefined}
@@ -1093,7 +1092,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
             return ok;
           }}
           onTyping={chat.notifyTyping}
-          disabled={!chat.connected}
+          disabled={!chat.connected || messagingBlocked}
         />
       )}
 
@@ -1153,32 +1152,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader 
 
       {fwd && (
         <ChatModal title={t('Переслать {0}', { 0: msgs(fwd.length) })} onClose={() => setFwd(null)}>
-          <div className="fwd-list">
-            {directChats.map(({ room, user }) => (
-              <button key={room} className="fwd-item" onClick={() => doForward({ room, peer: user })}>
-                <Avatar name={user.username} size={38} />
-                <span className="fwd-text">
-                  <b>{user.displayName}</b>
-                  <span>{t('Личные сообщения')}</span>
-                </span>
-                {room === channel.room && <span className="fwd-here">{t('этот чат')}</span>}
-              </button>
-            ))}
-            {targets.map((x) => (
-              <button key={x.room} className="fwd-item" onClick={() => doForward(x)}>
-                <span className="fwd-srv" style={{ background: serverBackground(x.server) }}>
-                  {!x.server.avatar && x.server.short}
-                </span>
-                <span className="fwd-text">
-                  <b>
-                    <Icon name={x.icon} size={16} /> {x.label}
-                  </b>
-                  <span>{x.server.name}</span>
-                </span>
-                {x.room === channel.room && <span className="fwd-here">{t('этот чат')}</span>}
-              </button>
-            ))}
-          </div>
+          <ForwardTargets app={app} currentRoom={channel.room} onForward={doForward} />
         </ChatModal>
       )}
     </div>
