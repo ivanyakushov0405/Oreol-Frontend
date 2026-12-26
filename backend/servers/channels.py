@@ -39,7 +39,9 @@ async def channel_create(server_id: str, request: Request):
     welcome = data.get("kind") == "welcome"
     kind = "voice" if data.get("kind") == "voice" else "text"
     name = clean_channel_name(data.get("name", ""), kind)
-    if not name:
+    # An unnamed welcome channel uses the reader's localized default.
+    use_default_name = welcome and "name" not in data
+    if not name and not use_default_name:
         return field_error(VOICE_NAME_MSG if kind == "voice" else CHANNEL_NAME_MSG)
     conn = db()
     try:
@@ -53,7 +55,7 @@ async def channel_create(server_id: str, request: Request):
             return JSONResponse({"error": "На сервере уже максимум каналов"}, status_code=400)
         if welcome and conn.execute("SELECT 1 FROM channels WHERE room = ?", (welcome_room(server_id),)).fetchone():
             return field_error("Канал приветствий уже есть", 409)
-        if name_taken(conn, srv["id"], kind, name):
+        if name and name_taken(conn, srv["id"], kind, name):
             return field_error("Канал с таким названием уже есть", 409)
         if "category" in data:
             category = server_category(conn, srv["id"], data.get("category"))
@@ -67,7 +69,7 @@ async def channel_create(server_id: str, request: Request):
         conn.execute(
             "INSERT INTO channels (server_id, slug, name, kind, room, position, created_by, lk_room, category_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (srv["id"], free_slug(conn, srv["id"], name), name, kind, room, position, row["id"], room if kind == "voice" else None, category),
+            (srv["id"], free_slug(conn, srv["id"], name or "welcome"), name, kind, room, position, row["id"], room if kind == "voice" else None, category),
         )
         conn.commit()
         channel = conn.execute("SELECT * FROM channels WHERE room = ?", (room,)).fetchone()

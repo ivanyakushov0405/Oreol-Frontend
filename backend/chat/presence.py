@@ -1,8 +1,32 @@
 import asyncio
+import json
+from contextlib import closing
 
 from fastapi import WebSocket
 
 from backend.core.database import db
+
+
+def server_member_counts_for(viewer_ids: list[int], statuses: dict[str, str]) -> dict[int, dict]:
+    if not viewer_ids:
+        return {}
+    with closing(db()) as conn:
+        rows = conn.execute(
+            "WITH memberships AS MATERIALIZED ("
+            "SELECT user_id, server_id FROM server_members WHERE user_id IN (SELECT value FROM json_each(?))"
+            "), counts AS ("
+            "SELECT m.server_id, COUNT(*) AS total, SUM(u.username IN (SELECT value FROM json_each(?))) AS online "
+            "FROM server_members m JOIN users u ON u.id = m.user_id "
+            "WHERE m.server_id IN (SELECT server_id FROM memberships) GROUP BY m.server_id"
+            ") SELECT v.user_id, c.server_id, c.total, c.online "
+            "FROM memberships v JOIN counts c ON c.server_id = v.server_id",
+            (json.dumps(viewer_ids), json.dumps(list(statuses))),
+        ).fetchall()
+    result: dict[int, dict] = {}
+    for row in rows:
+        result.setdefault(row["user_id"], {})[row["server_id"]] = {"total": row["total"], "online": row["online"]}
+    return result
+
 
 async def publish_welcome(ids):
     if not ids:
@@ -106,14 +130,15 @@ class ChatHub:
         pair = conn.execute("SELECT first_id, second_id FROM direct_chats WHERE room = ?", (room,)).fetchone()
         conn.close()
         if pair:
-            for uid in pair:
-                if uid == skip_user:
-                    continue
-                for ws in tuple(self.direct_watchers.get(uid, ())):
-                    try:
-                        await ws.send_json({"room": room, **payload})
-                    except Exception:
-                        pass
+            await self.send_direct_users({"room": room, **payload}, *(uid for uid in pair if uid != skip_user))
+
+    async def send_direct_users(self, payload: dict, *users: int):
+        for uid in users:
+            for ws in tuple(self.direct_watchers.get(uid, ())):
+                try:
+                    await ws.send_json(payload)
+                except Exception:
+                    pass
 
     async def nudge_unread(self, room: str, message: dict | None = None):
         """Hands a new message to members of the room's server connected elsewhere: their badges, alerts and sound."""
@@ -173,10 +198,13 @@ class ChatHub:
     async def broadcast_presence(self):
         async with self.presence_lock:
             payload = {"type": "presence", "statuses": self.statuses()}
-            for watchers in list(self.direct_watchers.values()):
-                for ws in tuple(watchers):
+            watchers = [(uid, tuple(sockets)) for uid, sockets in self.direct_watchers.items()]
+            counts = server_member_counts_for([uid for uid, _ in watchers], payload["statuses"])
+            for uid, sockets in watchers:
+                session_payload = {**payload, "serverMemberCounts": counts.get(uid, {})}
+                for ws in sockets:
                     try:
-                        await ws.send_json(payload)
+                        await ws.send_json(session_payload)
                     except Exception:
                         pass
             await self.broadcast_all(payload)

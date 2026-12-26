@@ -1,7 +1,6 @@
-import { DirectChatList, DirectChatsProvider, DirectConversation, InviteFriendsHost, directSelectionKey } from '../features/chat/DirectChats';
-import { MobileIncomingCall } from '../layout/mobile/MobileCall';
+import { DirectChatList, DirectChatsProvider, DirectConversation, directSelectionKey, useDirectChats } from '../features/chat/DirectChats';
 import { AppSkeleton } from '../shared/ui/Skeleton';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Login } from '../features/auth/Login';
 import { SettingsScreen } from '../features/settings/SettingsScreen';
@@ -13,21 +12,22 @@ import { ServerNicknameDialog } from '../features/members/ServerNickname';
 import { MessageAlerts } from '../features/notifications/notifications';
 import { ProfileHost } from '../features/profile/profile';
 import { useVoiceShortcuts } from '../features/voice/voiceShortcuts';
+import { VoiceStatus } from '../features/voice/VoiceStatus';
 import { AcceptServerInvite, CreateServerDialog } from '../features/servers/ServerInvites';
 import { OPEN_SERVER_INVITE } from '../features/servers/inviteLink';
 import { Desktop } from '../layout/desktop/Desktop';
-import { Mobile } from '../layout/mobile/Mobile';
+import { initialMobileServerChannelsOpen, Mobile } from '../layout/mobile/Mobile';
 import { api, clearUsers, hasSession, putUsers, SESSION_EXPIRED, setSession, type Me } from '../shared/api';
 import { localizeServer, SERVER_DELETED, SERVER_LEFT, SERVER_UPDATED, type Server } from '../shared/model';
 import { ConnBanner } from '../shared/ui/Toast';
 import { Icon } from '../shared/icons';
 import { installSlidePick } from '../shared/slidePick';
 import { Backdrop } from './Backdrop';
-import { parseRoute, paths, useUrlSync } from './router';
+import { authServerDestination, parseRoute, paths, useUrlSync } from './router';
 import { animateSurfaces, LS_NAME, LS_SERVER, LS_THEME, lsGet, lsSet, useAppState, useIsMobile, useSystemTheme, type InitialMembers, type Theme, type ThemePref } from './useAppState';
 import { lang, onLang, t } from '../shared/i18n';
 
-function WithoutServers({ app, mobile, children }: { app: ReturnType<typeof useAppState>; mobile: boolean; children: React.ReactNode }) {
+function WithoutServers({ app, children }: { app: ReturnType<typeof useAppState>; children: React.ReactNode }) {
   const [section, setSection] = useState<UserSection | null>(null);
   useUrlSync(section ? paths.settings(section) : paths.chats(), (path) => {
     const route = parseRoute(path);
@@ -35,10 +35,17 @@ function WithoutServers({ app, mobile, children }: { app: ReturnType<typeof useA
   }, false, true);
   if (!section) return <>{children}</>;
   return <SettingsScreen title={userSectionTitle(section)} overline={t('Настройки пользователя')}
-    nav={USER_NAV} section={section} active={userNavOf(section)} onSection={setSection} onClose={() => setSection(null)}>
-    {mobile && <MobileIncomingCall />}
-    <UserSettingsBody app={app} section={section} desktop={!mobile} onSection={setSection} />
+    nav={USER_NAV}
+    section={section} active={userNavOf(section)} onSection={setSection} onClose={() => setSection(null)}>
+    <UserSettingsBody app={app} section={section} desktop onSection={setSection} />
   </SettingsScreen>;
+}
+
+function StandaloneVoiceStatus({ app }: { app: ReturnType<typeof useAppState> }) {
+  const { call, open } = useDirectChats();
+  if (!call || call.id !== app.voice.server) return null;
+  return <VoiceStatus app={app} peer={call.peer}
+    onOpen={() => void open(call.peer).catch((err: Error) => app.notify(err.message, 'error'))} />;
 }
 
 function Shell(props: {
@@ -60,17 +67,16 @@ function Shell(props: {
   useEffect(() => onLang(() => flushSync(() => setShownLang(lang))), []);
   return (
     <DirectChatsProvider app={app} mobile={mobile}>
-      <InviteFriendsHost app={app} />
       <ServerNamesContext.Provider value={app.serverNames}>
-        {!props.servers.length ? <WithoutServers app={app} mobile={mobile}><main className="main glass direct-standalone">
-          {mobile && <MobileIncomingCall />}
+        {mobile ? <Mobile app={app} onCreateServer={props.onCreateServer} /> : !props.servers.length ? <WithoutServers app={app}><main className="main glass direct-standalone">
           <div className="direct-standalone-actions">
             <button className="btn btn-primary" onClick={props.onCreateServer}>{t('Создать сервер')}</button>
             <button className="btn btn-secondary" onClick={props.logout}>{t('Выйти')}</button>
           </div>
           <DirectChatList app={app} />
-          {mobile ? <DirectConversation app={app} mobile /> : <div className="direct-standalone-room"><DirectConversation app={app} /></div>}
-        </main></WithoutServers> : mobile ? <Mobile app={app} onCreateServer={props.onCreateServer} /> : <Desktop app={app} onCreateServer={props.onCreateServer} />}
+          <StandaloneVoiceStatus app={app} />
+          <div className="direct-standalone-room"><DirectConversation app={app} /></div>
+        </main></WithoutServers> : <Desktop app={app} onCreateServer={props.onCreateServer} />}
         <UserMenuHost app={app} />
       </ServerNamesContext.Provider>
       <ProfileHost app={app} />
@@ -121,8 +127,7 @@ export default function App() {
 
 function AppScreens() {
   const mobile = useIsMobile();
-  const [invite, setInvite] = useState(() => /^\/invite\/([^/]+)\/?$/.exec(location.pathname)?.[1]);
-  const [linkedServer, setLinkedServer] = useState(() => /^\/servers\/([a-f0-9]{24})(?:\/|$)/.exec(location.pathname)?.[1]);
+  const [linkedServer, setLinkedServer] = useState(() => authServerDestination()?.id);
   const [creating, setCreating] = useState(false);
   const [openedInvite, setOpenedInvite] = useState<string>();
   useEffect(() => {
@@ -135,11 +140,6 @@ function AppScreens() {
   const [checking, setChecking] = useState(() => hasSession());
   const [bootError, setBootError] = useState<string | null>(null);
   const [bootTry, setBootTry] = useState(0);
-  // Disable animations for the first moments after load so the UI appears in its final state.
-  useEffect(() => {
-    const id = window.setTimeout(() => document.documentElement.classList.remove('boot'), 700);
-    return () => window.clearTimeout(id);
-  }, []);
   useEffect(installSlidePick, []);
   // A file dropped outside a chat must not make the browser open it in place of the app.
   useEffect(() => {
@@ -156,6 +156,12 @@ function AppScreens() {
     if (!hasSession()) return;
     api<{ user: Me }>('/api/auth/me')
       .then((r) => {
+        const route = parseRoute(location.pathname);
+        if (route.name === 'login' || route.name === 'register') {
+          const target = authServerDestination();
+          setLinkedServer(target?.id);
+          history.replaceState(null, '', target?.path ?? paths.chats());
+        }
         setSession(true);
         setMe(r.user);
       })
@@ -180,6 +186,10 @@ function AppScreens() {
   const [serversError, setServersError] = useState<string | null>(null);
   const [initialMembers, setInitialMembers] = useState<InitialMembers>();
   const [serversTry, setServersTry] = useState(0);
+  const showingSkeleton = checking || (me !== null && servers === null && !serversError);
+  useLayoutEffect(() => {
+    if (!showingSkeleton) document.documentElement.classList.remove('boot');
+  }, [showingSkeleton]);
   const meId = me?.id;
   useEffect(() => {
     setServers(null);
@@ -250,10 +260,12 @@ function AppScreens() {
   }, []);
 
   const login = (user: Me) => {
-    if (!invite && !linkedServer) {
+    const target = authServerDestination();
+    if (!target) {
       lsSet(directSelectionKey(user.id), 'friends');
-      history.replaceState(null, '', paths.chats());
     }
+    setLinkedServer(target?.id);
+    history.replaceState(null, '', target?.path ?? paths.chats());
     setSession(true);
     setMe(user);
   };
@@ -264,7 +276,7 @@ function AppScreens() {
     setMe(null);
   };
 
-  if (checking) return <AppSkeleton mobile={mobile} />;
+  if (checking) return <AppSkeleton mobile={mobile} serverChannels={mobile && initialMobileServerChannelsOpen()} />;
   if (bootError && !me) {
     return (
       <ErrorScreen
@@ -277,11 +289,11 @@ function AppScreens() {
       />
     );
   }
-  if (!me) return <Login onLogin={login} />;
+  if (!me) return <Login onLogin={login} returnTo={authServerDestination()?.path} />;
   if (serversError) return <ErrorScreen text={serversError} retry={() => setServersTry((n) => n + 1)} onLogout={logout} />;
-  if (!servers) return <AppSkeleton mobile={mobile} />;
+  if (!servers) return <AppSkeleton mobile={mobile} serverChannels={mobile && initialMobileServerChannelsOpen()} />;
   const direct = linkedServer && !servers.some((s) => s.id === linkedServer);
-  const joinPath = openedInvite ?? (invite ? `/api/invites/${encodeURIComponent(invite)}` : direct ? `/api/servers/${linkedServer}/join` : null);
+  const joinPath = openedInvite ?? (direct ? `/api/servers/${linkedServer}/join` : null);
   const openServer = (server: Server) => {
     const path = paths.server(server.id);
     const shellMounted = servers.length > 0;
@@ -294,20 +306,18 @@ function AppScreens() {
           ? list.map((s) => s.id === server.id ? next : s)
           : [...(list ?? []), next];
       });
-      setInvite(undefined);
       setOpenedInvite(undefined);
       setLinkedServer(undefined);
       setCreating(false);
     });
-    if (shellMounted) window.dispatchEvent(new PopStateEvent('popstate'));
+    if (shellMounted || mobile) window.dispatchEvent(new PopStateEvent('popstate'));
   };
   return (
     <>
       <Shell key={`${me.id}-${shellVersion}`} me={me} servers={servers} initialMembers={shellVersion === 0 ? initialMembers : undefined} setMe={setMe} logout={logout} theme={theme} themePref={themePref} setTheme={setTheme} onCreateServer={() => setCreating(true)} />
-      {creating && <CreateServerDialog onCreated={openServer} onClose={() => setCreating(false)} />}
-      {joinPath && <AcceptServerInvite key={joinPath} path={joinPath} direct={joinPath.startsWith('/api/servers/')} onJoined={openServer} onClose={() => {
-        if (!servers.length) history.replaceState(null, '', '/');
-        setInvite(undefined);
+      {creating && <CreateServerDialog onCreated={openServer} onClose={() => setCreating(false)} allowSearch={!mobile} />}
+      {joinPath && <AcceptServerInvite key={joinPath} path={joinPath} onJoined={openServer} onClose={() => {
+        if (!servers.length && !openedInvite) history.replaceState(null, '', mobile ? paths.servers() : '/');
         setOpenedInvite(undefined);
         setLinkedServer(undefined);
       }} />}

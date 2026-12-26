@@ -47,7 +47,7 @@ for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
   mq.addEventListener('change', sync);
 }
 
-// Animations stay off while the UI boots (the class is removed after the first render).
+// AppScreens removes the class when the initial loading skeleton is gone.
 document.documentElement.classList.add('boot');
 
 createRoot(document.getElementById('root')!).render(

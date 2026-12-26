@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChat } from '../features/chat/useChat';
-import { IS_MOBILE_DEVICE, savedVoice, useVoice, useVoiceRoster, type RosterEntry, type VoicePeer } from '../features/voice/useVoice';
+import { IS_MOBILE_DEVICE, savedVoice, useVoice, useVoiceRoster, voiceBadgeCount, type Roster, type RosterEntry, type VoicePeer } from '../features/voice/useVoice';
 import { api, putUser, putUsers, refreshUsers, type Me, type Member } from '../shared/api';
-import type { Channel, Server, ServerId, Status } from '../shared/model';
+import type { Channel, Server, ServerId, ServerMemberCounts, Status } from '../shared/model';
 import { OWNER_ROLE_COLOR, SERVER_MEMBER_REMOVED, SERVER_NICKNAME_CHANGED, type ServerMemberRemoved, type ServerNicknameChange } from '../shared/model';
 import { useToast, type ToastKind } from '../shared/ui/Toast';
 import { t } from '../shared/i18n';
@@ -85,16 +85,16 @@ export function lsSet(key: string, value: string | null) {
   }
 }
 
-export function useIsMobile() {
+export function useIsMobile(maxWidth = 768) {
   // A phone in landscape is still mobile: wide enough for desktop, but short and touch-only.
-  const q = '(max-width: 768px), (pointer: coarse) and (max-height: 520px)';
+  const q = `(max-width: ${maxWidth}px), (pointer: coarse) and (max-height: 520px)`;
   const [m, setM] = useState(() => window.matchMedia(q).matches);
   useEffect(() => {
     const mq = window.matchMedia(q);
     const on = () => setM(mq.matches);
     mq.addEventListener('change', on);
     return () => mq.removeEventListener('change', on);
-  }, []);
+  }, [q]);
   return m;
 }
 
@@ -210,6 +210,7 @@ export function useAppState(
   const lobby = useChat(voice.state === 'connected' && !voice.server?.startsWith('call-') ? voice.channel : voiceChannel?.room ?? null, name);
   const { servers: serverUnread, rooms: roomUnread } = useServerUnread(name, serverId, general.myRead, lobby.myRead);
   const [statuses, setPresence] = useState<Record<string, Status>>({});
+  const [serverMemberCounts, setServerMemberCounts] = useState<ServerMemberCounts>({});
   // Who went offline while we watched: their last visit is now, until the member list reloads.
   const prevStatuses = useRef(statuses);
   const [seenNow, setSeenNow] = useState<Record<string, string>>({});
@@ -285,9 +286,13 @@ export function useAppState(
     const id = window.setInterval(() => void loadMembers(), 30000);
     return () => window.clearInterval(id);
   }, [loadMembers, serverId]);
+  const activeMemberTotal = serverMemberCounts[serverId]?.total;
+  const cachedMemberTotal = memberRows?.length;
   useEffect(() => {
-    if (memberRows?.length && Object.keys(statuses).some((n) => !memberRows.some((m) => m.username === n))) void loadMembers();
-  }, [statuses]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (activeMemberTotal !== undefined && cachedMemberTotal !== undefined && activeMemberTotal !== cachedMemberTotal) {
+      void loadMembers();
+    }
+  }, [activeMemberTotal, cachedMemberTotal, loadMembers]);
   const statusOf = useCallback((n: string): Status => (n === name ? status : statuses[n] ?? 'offline'), [name, status, statuses]);
   const membersReady = memberRows !== undefined;
   /** In voice in the voice channel shown on this server (the one its voice screen and lobby chat show). */
@@ -306,15 +311,15 @@ export function useAppState(
   }
   const liveIn = (room: string) => voice.state === 'connected' && voice.channel === room;
   const hideSelf = hideSelfUntil.current > Date.now();
-  const rosterIn = (room: string) => {
+  const rosterIn = (room: string, rooms: Roster) => {
     const dropSelf = hideSelf || (voice.state !== 'idle' && voice.channel !== room);
-    return (roster[room] ?? NO_ENTRIES).filter((r) => !(dropSelf && r.identity === name));
+    return (rooms[room] ?? NO_ENTRIES).filter((r) => !(dropSelf && r.identity === name));
   };
-  /** Who is in a voice channel of this server: from LiveKit when we are in it, otherwise from the polled roster. */
-  const usersIn = (room: string): VoicePeer[] => {
+  /** LiveKit peers when we are in the room, otherwise peers from the server roster. */
+  const usersIn = (room: string, rooms = roster): VoicePeer[] => {
     if (liveIn(room)) return voice.peers;
     // We are elsewhere (or just left): the roster may still list us here for a moment.
-    const list: VoicePeer[] = rosterIn(room)
+    const list: VoicePeer[] = rosterIn(room, rooms)
       .map((r) => ({ identity: r.identity, isLocal: r.identity === name, speaking: false, micMuted: r.isMuted, deafened: Boolean(r.deafened), camOn: Boolean(r.camera), screenOn: Boolean(r.screen), mobile: Boolean(r.mobile) }));
     // While connecting (e.g. after reload) show ourselves in the channel right away.
     if (voice.state === 'connecting' && voice.channel === room && !list.some((r) => r.identity === name))
@@ -342,13 +347,13 @@ export function useAppState(
     [seenNow, name, me.lastSeen, members]);
   const membersOnline = members.filter((m) => m.status !== 'offline');
   const membersOffline = members.filter((m) => m.status === 'offline');
-  const voiceStartedAt = (room: string): number | null => {
+  const voiceStartedAt = (room: string, rooms = roster): number | null => {
     if (liveIn(room)) return voice.startedAt;
     const last = lastLiveTimer.current;
     // Keep the live timer visible while waiting for the roster after leaving a populated room.
-    if (last?.room === room && last.hadOthers && last.roster === roster) return last.startedAt;
+    if (last?.room === room && last.hadOthers && last.roster === rooms) return last.startedAt;
     let start = Infinity;
-    for (const peer of rosterIn(room)) {
+    for (const peer of rosterIn(room, rooms)) {
       if (peer.startedAt) start = Math.min(start, peer.startedAt);
     }
     return Number.isFinite(start) ? start : null;
@@ -478,7 +483,10 @@ export function useAppState(
     setStatus,
     statusOf,
     setPresence,
+    serverMemberCounts,
+    setServerMemberCounts,
     voice,
+    serverVoiceCount: voiceBadgeCount(server.id, roster, name, voice),
     servers,
     server,
     serverById,

@@ -63,8 +63,9 @@ const fill = (s: string, vars?: Record<string, string | number>) =>
   vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : s;
 
 /** Russian source text is the key; `{name}` placeholders are filled from vars. */
-export function t(ru: string, vars?: Record<string, string | number>) {
-  return fill(lang === 'en' ? (EN[ru] ?? ru) : ru, vars);
+export function t(ru: string, vars?: Record<string, string | number>, context?: string) {
+  const key = context ? `${context}:${ru}` : ru;
+  return fill(lang === 'en' ? (EN[key] ?? EN[ru] ?? ru) : ru, vars);
 }
 
 /** "5 участников" / "5 members". The English entry "#" + one holds "singular|plural". */

@@ -20,10 +20,20 @@ def remove_upload(kind: str, file: str | None):
 
 # Avatars are cropped to a circle and banners to a wide strip, so extreme shapes would just be cut away
 PROFILE_IMAGE = {
-    "avatars": {"min": (64, 64), "max_side": 2048, "ratio": (0.5, 2.0)},
+    "avatars": {"min": (64, 64), "max_side": 4096, "ratio": (0.5, 2.0)},
     "banners": {"min": (300, 75), "max_side": 4096, "ratio": (1.5, 6.0)},
 }
 MAX_PROFILE_GIF_FRAMES = 300
+
+
+def image_framing(value):
+    limits = {"x": (0, 100), "y": (0, 100), "zoom": (100, 200)}
+    if not isinstance(value, dict) or any(
+        type(value.get(key)) is not int or not low <= value[key] <= high
+        for key, (low, high) in limits.items()
+    ):
+        return None
+    return {key: value[key] for key in limits}
 
 
 def profile_image_problem(kind: str, size: tuple[int, int], frames: int) -> str | None:
@@ -81,7 +91,7 @@ async def save_image(request: Request, kind: str):
     name = f"{row['id']}-{secrets.token_hex(6)}.{ext}"
     (UPLOADS_DIR / kind / name).write_bytes(body)
     conn = db()
-    conn.execute(f"UPDATE users SET {column} = ? WHERE id = ?", (name, row["id"]))
+    conn.execute(f"UPDATE users SET {column} = ?, {column}_framing = NULL WHERE id = ?", (name, row["id"]))
     conn.commit()
     fresh = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
     conn.close()
@@ -96,7 +106,7 @@ async def delete_image(request: Request, kind: str):
         return unauthorized()
     column = "avatar" if kind == "avatars" else "banner"
     conn = db()
-    conn.execute(f"UPDATE users SET {column} = NULL WHERE id = ?", (row["id"],))
+    conn.execute(f"UPDATE users SET {column} = NULL, {column}_framing = NULL WHERE id = ?", (row["id"],))
     conn.commit()
     fresh = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
     conn.close()

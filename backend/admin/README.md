@@ -5,7 +5,7 @@
 | Метод | Путь | Параметры запроса |
 | --- | --- | --- |
 | GET | `/api/admin/users` | Необязательный параметр `?username=...`. Все зарегистрированные пользователи с `id` и `username` |
-| GET | `/api/admin/servers` | Необязательный параметр `?server_id=...`, `?include="all", "info", "categories", "channels", "members" или можно сочетать через +`. Список серверов, владельцев и участников (`members`, массив объектов с `id` и `username`) |
+| GET | `/api/admin/servers` | Необязательный параметр `?server_id=...`, `?include="all", "info", "categories", "channels", "members"` или можно сочетать через +. Список серверов, владельцев и участников (`members`, массив объектов с `id` и `username`) |
 | POST | `/api/admin/servers` | JSON с настройками нового сервера (см. ниже) |
 | DELETE | `/api/admin/servers/{server_id}` | Только ID в пути. Удаление сервера |
 | GET | `/api/admin/channels` | Необязательный параметр `?server_id=...`. Список текстовых и голосовых каналов |

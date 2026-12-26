@@ -4,20 +4,24 @@ import { Icon } from '../../shared/icons';
 import { t } from '../../shared/i18n';
 import { DisplayName } from '../members/Nick';
 
-const QUALITY = {
-  good: { get title() { return t('Подключено'); }, icon: 'wifi' },
-  medium: { get title() { return t('Связь нестабильна'); }, icon: 'wifi' },
-  bad: { get title() { return t('Плохое соединение'); }, icon: 'wifi' },
-} as const;
-
 export const HIGH_PING = 200;
 
-/** Ping uses the status color: quality already accounts for ping (see linkQuality in useVoice). */
-export function pingClass(_rtt: number | null, quality: 'good' | 'medium' | 'bad') {
-  return `q-${quality}`;
-}
+const QUALITY_TITLE = { get good() { return t('Подключено'); }, get medium() { return t('Связь нестабильна'); }, get bad() { return t('Плохое соединение'); } } as const;
 
-export const QUALITY_TITLE = { get good() { return t('Подключено'); }, get medium() { return t('Связь нестабильна'); }, get bad() { return t('Плохое соединение'); } } as const;
+export function voiceConnectionStatus({ state, connectingPhase, reconnecting, quality }: Pick<AppState['voice'], 'state' | 'connectingPhase' | 'reconnecting' | 'quality'>) {
+  const ready = state === 'connected' && !reconnecting;
+  let title = t('Подключение…');
+  if (reconnecting) title = t('Переподключение…');
+  else if (ready) title = t('Подключено');
+  else if (connectingPhase === 'authentication') title = t('Аутентификация…');
+  else if (connectingPhase === 'webrtc') title = t('Подключение к WebRTC…');
+  return {
+    ready,
+    title,
+    color: ready ? `q-${quality}` : 'q-medium',
+    quality: ready ? QUALITY_TITLE[quality] : undefined,
+  };
+}
 
 export function useElapsed(from: number | null) {
   const [, tick] = useState(0);
@@ -63,26 +67,24 @@ export function SignalIcon({ size = 22 }: { size?: number }) {
 export function VoiceStatus({ app, onOpen, peer }: { app: AppState; onOpen: () => void; peer?: string }) {
   const v = app.voice;
   if (v.state === 'idle') return null;
-  const q = v.state === 'connecting' ? null : QUALITY[v.quality];
-  const cls = v.state === 'connecting' ? 'q-medium' : `q-${v.quality}`;
+  const connection = voiceConnectionStatus(v);
+  const ping = v.rtt != null ? t('Пинг {0} мс', { 0: v.rtt }) : t('Пинг измеряется');
   return (
     <div className="voice-status">
-      <span className={'signal ' + cls} tabIndex={0} aria-label={v.rtt != null ? t('Пинг {0} мс', { 0: v.rtt }) : t('Пинг измеряется')}>
+      <span className={'signal ' + connection.color} tabIndex={0} aria-label={connection.ready ? `${connection.quality} · ${ping}` : connection.title}>
         <SignalIcon />
         <span className="ping-tip" role="tooltip">
-          {v.state === 'connecting' ? (
-            t('Подключение…')
-          ) : (
+          {connection.ready ? (
             <>
-              {t('Пинг: ')}<b className={cls}>{v.rtt != null ? t('{0} мс', { 0: v.rtt }) : t('измеряется…')}</b>
+              {connection.quality} · {t('Пинг: ')}<b className={connection.color}>{v.rtt != null ? t('{0} мс', { 0: v.rtt }) : t('измеряется…')}</b>
             </>
-          )}
+          ) : connection.title}
         </span>
       </span>
       <button className="text" onClick={onOpen}>
-        <span className={'title ' + cls}>
-          {q ? q.title : t('Подключение…')}
-          {q && v.rtt != null && (v.quality === 'bad' || v.rtt >= HIGH_PING) && <b className={'vs-ping ' + pingClass(v.rtt, v.quality)}>{v.rtt}{t(' мс')}</b>}
+        <span className={'title ' + connection.color}>
+          <span role="status">{connection.title}</span>
+          {connection.ready && v.rtt != null && (v.quality === 'bad' || v.rtt >= HIGH_PING) && <b className="vs-ping">{v.rtt}{t(' мс')}</b>}
         </span>
         <span className="sub">
           {peer ? <DisplayName name={peer} global /> : <>{app.serverById(v.server)?.channels.find((c) => c.kind === 'voice' && c.room === v.channel)?.name ?? t('Голосовой')} / {app.serverById(v.server)?.name}</>}

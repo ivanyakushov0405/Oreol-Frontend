@@ -10,7 +10,8 @@ import { HoldButton } from '../../shared/ui/HoldButton';
 import { Toggle } from './Toggle';
 import { useRoleDrag } from './useRoleDrag';
 
-const ROLE_SWATCHES = ['#00e5ff', '#ff5c7a', '#7a5cff', '#3ddc97', '#ffb840', '#548fff', '#fa78d9', '#5c7590'];
+// Role colors are stored as hex values and stay the same when the theme changes.
+const ROLE_SWATCHES = ['#00e5ff', '#ff5c7a', '#7a5cff', '#3ddc97', '#ffb840', '#7aa8ff', '#fa78d9', '#5c7590'];
 const NEW_ROLE = { name: '', color: ROLE_SWATCHES[0] };
 const NO_ROLES: ServerRole[] = [];
 

@@ -1,3 +1,4 @@
+import json
 import re
 import secrets
 from typing import Annotated
@@ -19,10 +20,10 @@ from backend.accounts.auth import (
 from backend.core.database import SERVER_GRADIENTS, add_server_member, db, member_server, remove_server_member, welcome_room
 from backend.core.http import json_body
 from backend.chat.messages import delete_room_data
-from backend.chat.presence import hub
-from backend.accounts.profile_images import remove_upload, validate_profile_image
+from backend.chat.presence import hub, publish_welcome, server_member_counts_for
+from backend.accounts.profile_images import image_framing, remove_upload, validate_profile_image
 from backend.core.text import clean_text, to_iso
-from backend.voice.routes import close_voice_room
+from backend.voice.routes import close_voice_room, room_participant_counts
 
 router = APIRouter()
 
@@ -36,6 +37,8 @@ def server_card_json(srv) -> dict:
         "bannerGradient": srv["banner_gradient"],
         "banner": upload_url("servers", srv["banner"]),
         "avatar": upload_url("servers", srv["avatar"]),
+        "avatarFraming": json.loads(srv["avatar_framing"]) if srv["avatar_framing"] else None,
+        "bannerFraming": json.loads(srv["banner_framing"]) if srv["banner_framing"] else None,
     }
 
 
@@ -99,6 +102,75 @@ async def servers_list(request: Request, members_for: str | None = None):
         result["initialMembers"] = {"serverId": srv["id"], "members": server_member_rows(conn, srv)}
     conn.close()
     return result
+
+
+@router.get("/api/servers/member-counts")
+async def server_member_counts(request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    uid = user["id"]
+    return {"counts": server_member_counts_for([uid], hub.statuses()).get(uid, {})}
+
+
+@router.get("/api/servers/search")
+async def search_public_servers(request: Request, q: str = "", exclude_joined: bool = False):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    name = q.strip()
+    if not 1 <= len(name) <= 48:
+        return {"servers": []}
+
+    conn = db()
+    try:
+        conn.create_function("casefold", 1, str.casefold, deterministic=True)
+        rows = conn.execute(
+            """
+            SELECT s.* FROM servers s
+            WHERE s.private = 0 AND instr(casefold(s.name), :name) > 0
+              AND (NOT :exclude_joined OR NOT EXISTS (
+                SELECT 1 FROM server_members m WHERE m.server_id = s.id AND m.user_id = :user_id
+              ))
+            ORDER BY CASE WHEN casefold(s.name) = :name THEN 0
+                          WHEN instr(casefold(s.name), :name) = 1 THEN 1 ELSE 2 END,
+                     casefold(s.name), s.id
+            LIMIT 30
+            """,
+            {"name": name.casefold(), "exclude_joined": exclude_joined, "user_id": user["id"]},
+        ).fetchall()
+        if not rows:
+            return {"servers": []}
+        server_ids = json.dumps([row["id"] for row in rows])
+        member_counts = {
+            row["server_id"]: (row["total"], row["online"])
+            for row in conn.execute(
+                "SELECT m.server_id, COUNT(*) AS total, SUM(u.username IN (SELECT value FROM json_each(?))) AS online "
+                "FROM server_members m JOIN users u ON u.id = m.user_id "
+                "WHERE m.server_id IN (SELECT value FROM json_each(?)) GROUP BY m.server_id",
+                (json.dumps(list(hub.statuses())), server_ids),
+            )
+        }
+        voice_rooms = conn.execute(
+            "SELECT server_id, lk_room FROM channels WHERE kind = 'voice' AND lk_room IS NOT NULL "
+            "AND server_id IN (SELECT value FROM json_each(?))",
+            (server_ids,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    room_counts = await room_participant_counts([room["lk_room"] for room in voice_rooms])
+    voice_counts: dict[str, int] = {}
+    for room in voice_rooms:
+        sid = room["server_id"]
+        voice_counts[sid] = voice_counts.get(sid, 0) + room_counts.get(room["lk_room"], 0)
+    servers = []
+    for row in rows:
+        sid = row["id"]
+        total, online = member_counts.get(sid, (0, 0))
+        servers.append({"id": sid, **server_card_json(row), "memberCount": total, "onlineCount": online,
+                        "voiceCount": voice_counts.get(sid, 0)})
+    return {"servers": servers}
 
 
 MAX_CHANNELS = 50
@@ -239,7 +311,7 @@ def clean_server_name(value) -> str:
 
 
 def create_server_data(conn, sid: str, name: str, chosen: str, is_private: bool,
-                       owner_id: int | None = None, auto_join: bool = False, avatar_name: str | None = None):
+                       owner_id: int | None = None, auto_join: bool = False, avatar_name: str | None = None, about: str = ""):
     exist = conn.execute("SELECT 1 FROM channels WHERE server_id = ?", (sid,)).fetchone()
     if exist:
         raise HTTPException(status_code=409, detail="Id сервера уже занят")
@@ -247,9 +319,9 @@ def create_server_data(conn, sid: str, name: str, chosen: str, is_private: bool,
     gradient = SERVER_GRADIENTS[int(chosen)] if chosen in {str(i) for i in range(len(SERVER_GRADIENTS))} else SERVER_GRADIENTS[position % len(SERVER_GRADIENTS)]
 
     conn.execute(
-        "INSERT INTO servers (id, short, name, gradient, voice_room, auto_join, position, avatar, owner_id, private, welcome_template) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
-        (sid, name[:2].upper(), name, gradient, new_room(sid), auto_join, position, avatar_name, owner_id, is_private),
+        "INSERT INTO servers (id, short, name, about, gradient, voice_room, auto_join, position, avatar, owner_id, private, welcome_template) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
+        (sid, name[:1].upper(), name, about, gradient, new_room(sid), auto_join, position, avatar_name, owner_id, is_private),
     )
     if auto_join:
         for (uid,) in conn.execute("SELECT id FROM users ORDER BY id").fetchall():
@@ -274,7 +346,7 @@ async def server_create(request: Request):
         size = request.headers.get("content-length", "")
         if size.isdecimal() and int(size) > MAX_IMAGE["avatars"] + 65536:
             return JSONResponse({"error": f"Файл больше {MAX_IMAGE['avatars'] // (1024 * 1024)} МБ"}, status_code=413)
-        async with request.form(max_files=1, max_fields=3) as form:
+        async with request.form(max_files=1, max_fields=4) as form:
             data = dict(form)
             file = data.get("avatar")
             if isinstance(file, UploadFile):
@@ -284,6 +356,10 @@ async def server_create(request: Request):
     name = clean_server_name(data.get("name"))
     if not name:
         return field_error("Название сервера должно содержать от 1 до 48 символов")
+    value = data.get("about", "")
+    about = clean_text(value).strip() if isinstance(value, str) else None
+    if about is None or len(about) > 190:
+        return JSONResponse({"error": "Проверьте поля", "fields": {"about": "Описание сервера должно содержать не более 190 символов"}}, status_code=400)
     sid = secrets.token_hex(12)
     chosen = str(data.get("gradient", ""))
     privacy = data.get("private")
@@ -298,16 +374,17 @@ async def server_create(request: Request):
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            srv = create_server_data(conn, sid, name, chosen, is_private, owner_id=user["id"], avatar_name=avatar_name)
+            srv = create_server_data(conn, sid, name, chosen, is_private, owner_id=user["id"], avatar_name=avatar_name, about=about)
             result = server_json(conn, srv)
             if avatar_name:
                 (UPLOADS_DIR / "servers" / avatar_name).write_bytes(avatar)
-        return {"server": result}
     except Exception:
         remove_upload("servers", avatar_name)
         raise
     finally:
         conn.close()
+    await hub.broadcast_presence()
+    return {"server": result}
 
 
 @router.patch("/api/servers/{server_id}")
@@ -320,7 +397,7 @@ async def server_update(server_id: str, request: Request):
         size = request.headers.get("content-length", "")
         if size.isdecimal() and int(size) > MAX_IMAGE["avatars"] + MAX_IMAGE["banners"] + 65536:
             return JSONResponse({"error": "Слишком большой запрос"}, status_code=413)
-        async with request.form(max_files=2, max_fields=6) as form:
+        async with request.form(max_files=2, max_fields=9) as form:
             data = dict(form)
             for column, kind in (("avatar", "avatars"), ("banner", "banners")):
                 upload = form.get(column)
@@ -347,31 +424,48 @@ async def server_update(server_id: str, request: Request):
                 return field_error("Название сервера должно содержать от 1 до 48 символов")
             if about is None or len(about) > 190:
                 return JSONResponse({"error": "Описание сервера должно содержать не более 190 символов"}, status_code=400)
-            banner = data.get("bannerGradient", srv["banner_gradient"])
-            if banner is not None and banner not in SERVER_GRADIENTS:
-                return JSONResponse({"error": "Выберите градиент из списка"}, status_code=400)
-            gradient = banner if "bannerGradient" in data and banner is not None else srv["gradient"]
             privacy = data.get("private", bool(srv["private"]))
             if isinstance(privacy, str) and privacy in ("true", "false"):
                 privacy = privacy == "true"
             if not isinstance(privacy, bool):
                 return JSONResponse({"error": "Некорректный тип сервера"}, status_code=400)
-            short = name[:2].upper() if name != srv["name"] else srv["short"]
-            clear_avatar = data.get("removeAvatar") in (True, "true") and "avatar" not in images
-            clear_banner = data.get("removeBanner") in (True, "true") and "banner" not in images
+            short = name[:1].upper() if name != srv["name"] else srv["short"]
+            files, framings, removed = {}, {}, set()
+            for column, suffix, invalid, stale in (
+                ("avatar", "Avatar", "Некорректное кадрирование аватара", "Аватар изменился. Откройте редактор заново."),
+                ("banner", "Banner", "Некорректное кадрирование баннера", "Баннер изменился. Откройте редактор заново."),
+            ):
+                if data.get(f"remove{suffix}") in (True, "true") and column not in images:
+                    removed.add(column)
+                files[column] = images[column][0] if column in images else None if column in removed else srv[column]
+                framings[column] = None if column in images or column in removed else srv[f"{column}_framing"]
+                key = f"{column}Framing"
+                if key not in data:
+                    continue
+                raw = data[key]
+                if isinstance(raw, str):
+                    try:
+                        raw = json.loads(raw)
+                    except ValueError:
+                        raw = None
+                framing = image_framing(raw)
+                if framing is None:
+                    return JSONResponse({"error": invalid}, status_code=400)
+                if not files[column] or (
+                    column not in images and data.get(f"{column}Source") != upload_url("servers", srv[column])
+                ):
+                    return JSONResponse({"error": stale}, status_code=409)
+                framings[column] = json.dumps(framing)
             for file, body in images.values():
                 written.append(file)
                 (UPLOADS_DIR / "servers" / file).write_bytes(body)
             conn.execute(
-                "UPDATE servers SET name = ?, about = ?, short = ?, gradient = ?, banner_gradient = ?, avatar = ?, banner = ?, private = ? WHERE id = ?",
-                (name, about, short, gradient, banner, images.get("avatar", (None if clear_avatar else srv["avatar"],))[0],
-                 images.get("banner", (None if clear_banner else srv["banner"],))[0], privacy, server_id),
+                "UPDATE servers SET name = ?, about = ?, short = ?, avatar = ?, banner = ?, private = ?, "
+                "avatar_framing = ?, banner_framing = ? WHERE id = ?",
+                (name, about, short, files["avatar"], files["banner"], privacy, framings["avatar"], framings["banner"], server_id),
             )
             if privacy != bool(srv["private"]):
-                conn.execute(
-                    "UPDATE server_invites SET revoked_at = CURRENT_TIMESTAMP, token = NULL "
-                    "WHERE server_id = ? AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP", (server_id,),
-                )
+                conn.execute("DELETE FROM server_personal_invites WHERE server_id = ?", (server_id,))
             fresh = member_server(conn, user["id"], server_id)
             result = server_json(conn, fresh)
     except Exception:
@@ -380,12 +474,8 @@ async def server_update(server_id: str, request: Request):
         raise
     finally:
         conn.close()
-    for column in images:
+    for column in images.keys() | removed:
         remove_upload("servers", srv[column])
-    if clear_avatar:
-        remove_upload("servers", srv["avatar"])
-    if clear_banner:
-        remove_upload("servers", srv["banner"])
     await hub.send_members(server_id, {"type": "server", "server": result})
     return {"server": result}
 
@@ -401,10 +491,7 @@ def delete_server_data(conn, server_id: str):
         ids, keys = delete_room_data(conn, room)
         deleted += len(ids)
         orphans.extend(keys)
-    conn.execute(
-        "INSERT OR IGNORE INTO deleted_server_invites SELECT token_hash FROM server_invites WHERE server_id = ?", (server_id,)
-    )
-    conn.execute("DELETE FROM server_invites WHERE server_id = ?", (server_id,))
+    conn.execute("DELETE FROM server_personal_invites WHERE server_id = ?", (server_id,))
     conn.execute("DELETE FROM channels WHERE server_id = ?", (server_id,))
     conn.execute("DELETE FROM categories WHERE server_id = ?", (server_id,))
     conn.execute("DELETE FROM server_members WHERE server_id = ?", (server_id,))
@@ -436,6 +523,7 @@ async def close_member_connections(username: str, rooms: list[str]):
 
 
 async def finish_server_delete(srv, channels, members):
+    await hub.broadcast_presence()
     await hub.send_users(members, {"type": "server-deleted", "serverId": srv["id"]})
     for channel in channels:
         await close_channel_connections(channel)
@@ -470,6 +558,7 @@ async def server_leave(server_id: str, request: Request):
     user = current_user(request)
     if not user:
         return unauthorized()
+    notices = None
     conn = db()
     try:
         with conn:
@@ -481,9 +570,19 @@ async def server_leave(server_id: str, request: Request):
                 return JSONResponse({"error": "Владелец не может выйти с сервера"}, status_code=403)
             remove_server_member(conn, srv, user["id"])
             rooms = [r["room"] for r in conn.execute("SELECT room FROM channels WHERE server_id = ?", (server_id,))]
+            room = welcome_room(server_id)
+            if room in rooms:
+                message_id = conn.execute(
+                    "INSERT INTO messages (room, username, content, sys) VALUES (?, ?, ?, 'member-left')",
+                    (room, user["username"], user["display_name"]),
+                ).lastrowid
+                notices = (message_id,)
     finally:
         conn.close()
     await close_member_connections(user["username"], rooms)
+    await hub.send_members(server_id, {"type": "server-member-removed", "serverId": server_id, "username": user["username"]})
+    await hub.broadcast_presence()
+    await publish_welcome(notices)
     return {"ok": True}
 
 

@@ -1,10 +1,11 @@
 import { useRef, useState, type ReactNode } from 'react';
 import type { AppState } from '../../app/useAppState';
-import { api, ApiError, type Me } from '../../shared/api';
+import { api, ApiError, type ImageFraming, type Me } from '../../shared/api';
 import { Icon, StrikeIcon } from '../../shared/icons';
 import { handleOf } from '../../shared/model';
-import { Avatar, Banner } from '../../shared/ui/Avatar';
+import { Avatar, Banner, DEFAULT_IMAGE_FRAMING } from '../../shared/ui/Avatar';
 import { Dialog } from '../../shared/ui/Dialog';
+import { ImageFramingFields } from '../../shared/ui/ImageFramingFields';
 import { HoldButton } from '../../shared/ui/HoldButton';
 import { STATUS_ITEMS } from '../account/AccountMenu';
 import { pressIcon } from './SettingsScreen';
@@ -206,35 +207,47 @@ function AccountHead({
   children,
   onAvatar,
   onBanner,
-  hideName,
+  avatarFraming,
+  bannerFraming,
+  avatarImageRef,
+  bannerImageRef,
+  imageControlsDisabled,
 }: {
   app: AppState;
   children: ReactNode;
   onAvatar?: () => void;
   onBanner?: () => void;
-  hideName?: boolean;
+  avatarFraming?: ImageFraming;
+  bannerFraming?: ImageFraming;
+  avatarImageRef?: React.Ref<HTMLImageElement>;
+  bannerImageRef?: React.Ref<HTMLImageElement>;
+  imageControlsDisabled?: boolean;
 }) {
+  const banner = <Banner name={app.name} framing={bannerFraming} fallbackBanner={app.me.banner ?? undefined} imageRef={bannerImageRef} />;
+  const avatar = <Avatar name={app.name} size={80} status={app.status} framing={avatarFraming} imageRef={avatarImageRef}
+    overlay={onAvatar && <span className="image-edit-camera" aria-hidden="true"><Icon name="camera" size={20} /></span>} />;
+  const bannerLabel = app.me.banner ? t('Сменить баннер') : t('Загрузить баннер');
+  const avatarLabel = app.me.avatar ? t('Сменить аватар') : t('Загрузить аватар');
   return (
     <div className="card profile-card account-head">
       {onBanner ? (
-        <button type="button" className="banner-edit" title={t('Сменить баннер')} onClick={onBanner}>
-          <Banner name={app.name} />
+        <button type="button" className="banner-edit" aria-label={bannerLabel} title={bannerLabel}
+          disabled={imageControlsDisabled} onClick={onBanner}>
+          {banner}
+          {app.me.banner
+            ? <span className="image-edit-camera" aria-hidden="true"><Icon name="camera" size={20} /></span>
+            : <span className="account-banner-upload" aria-hidden="true">
+                <span className="btn btn-secondary btn-xs"><Icon name="camera" size={16} />{bannerLabel}</span>
+              </span>}
         </button>
-      ) : (
-        <Banner name={app.name} />
-      )}
+      ) : banner}
       {onAvatar ? (
-        <button type="button" className="avatar-edit" title={t('Сменить аватар')} onClick={onAvatar}>
-          <Avatar name={app.name} size={80} status={app.status} />
+        <button type="button" className="avatar-edit" aria-label={avatarLabel} title={avatarLabel}
+          disabled={imageControlsDisabled} onClick={onAvatar}>
+          {avatar}
         </button>
-      ) : (
-        <Avatar name={app.name} size={80} status={app.status} />
-      )}
-      {!hideName && (
-        <>
-          <h2>{app.me.displayName}</h2>
-        </>
-      )}
+      ) : avatar}
+      <h2>{app.me.displayName}</h2>
       {children}
     </div>
   );
@@ -334,7 +347,7 @@ export function AccountView({ app, onEdit }: { app: AppState; onEdit: () => void
             {t('Сменить пароль')}
           </button>
           <button type="button" className="btn btn-secondary" onClick={() => app.notify(t('Двухфакторная аутентификация скоро будет'))}>
-            {t('Включить 2FA')}
+            {t('Включить 2FA (двухфакторная аутентификация)')}
           </button>
         </div>
       </div>
@@ -354,6 +367,17 @@ export function AccountView({ app, onEdit }: { app: AppState; onEdit: () => void
   );
 }
 
+type ImageFramingDraft = { source: string; framing: ImageFraming };
+
+function activeFraming(source: string | null, saved: ImageFraming | null | undefined, draft?: ImageFramingDraft) {
+  const base = saved ?? DEFAULT_IMAGE_FRAMING;
+  const framing = draft?.source === source ? draft.framing : base;
+  return {
+    framing,
+    dirty: Boolean(source) && (framing.x !== base.x || framing.y !== base.y || framing.zoom !== base.zoom),
+  };
+}
+
 export function AccountEdit({ app, onDone }: { app: AppState; onDone: () => void }) {
   const me = app.me;
   const initial = { username: me.username, email: me.email, phone: formatPhone(me.phone), displayName: me.displayName, bio: me.bio };
@@ -361,12 +385,20 @@ export function AccountEdit({ app, onDone }: { app: AppState; onDone: () => void
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const img = useImages(app);
+  const [avatarDraft, setAvatarDraft] = useState<ImageFramingDraft>();
+  const [bannerDraft, setBannerDraft] = useState<ImageFramingDraft>();
+  const [avatarImage, setAvatarImage] = useState<HTMLImageElement | null>(null);
+  const [bannerImage, setBannerImage] = useState<HTMLImageElement | null>(null);
+  const avatar = activeFraming(me.avatar, me.avatarFraming, avatarDraft);
+  const banner = activeFraming(me.banner, me.bannerFraming, bannerDraft);
   const set = (k: keyof typeof initial) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm((f) => ({ ...f, [k]: k === 'phone' ? phoneInput(e.target.value) : e.target.value }));
   const changed = (k: keyof typeof initial) => form[k].trim() !== initial[k];
   const accDirty = (['username', 'email', 'phone', 'displayName'] as const).some(changed);
   const bioDirty = changed('bio');
-  const dirty = accDirty || bioDirty;
+  const profileDirty = bioDirty || avatar.dirty || banner.dirty;
+  const dirty = accDirty || profileDirty;
+  const imageControlsDisabled = saving || img.busy !== null;
 
   const save = async () => {
     setSaving(true);
@@ -379,8 +411,15 @@ export function AccountEdit({ app, onDone }: { app: AppState; onDone: () => void
         });
         app.updateMe(r.user);
       }
-      if (bioDirty) {
-        const r = await api<{ user: Me }>('/api/profile', { method: 'PATCH', body: { bio: form.bio.trim() } });
+      if (profileDirty) {
+        const r = await api<{ user: Me }>('/api/profile', {
+          method: 'PATCH',
+          body: {
+            ...(bioDirty && { bio: form.bio.trim() }),
+            ...(avatar.dirty && { avatarSource: me.avatar, avatarFraming: avatar.framing }),
+            ...(banner.dirty && { bannerSource: me.banner, bannerFraming: banner.framing }),
+          },
+        });
         app.updateMe(r.user);
       }
       app.notify(t('Изменения сохранены'), 'success');
@@ -393,32 +432,38 @@ export function AccountEdit({ app, onDone }: { app: AppState; onDone: () => void
   };
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (dirty && !saving) void save();
+    if (dirty && !saving && !img.busy) void save();
   };
 
   return (
     <>
-      <AccountHead app={app} hideName>
+      <AccountHead app={app} avatarFraming={avatar.framing} bannerFraming={banner.framing} imageControlsDisabled={imageControlsDisabled}
+        avatarImageRef={setAvatarImage} bannerImageRef={setBannerImage}
+        onAvatar={() => img.pick('avatar')} onBanner={() => img.pick('banner')}>
         {img.inputs}
-        <StatusPicker app={app} />
-        <div className="acc-photo-actions">
-          <button type="button" className="btn btn-secondary btn-xs" disabled={img.busy !== null} onClick={() => img.pick('avatar')}>
-            {img.busy === 'avatar' ? t('Загрузка…') : me.avatar ? t('Сменить аватар') : t('Загрузить аватар')}
-          </button>
-          <button type="button" className="btn btn-secondary btn-xs" disabled={img.busy !== null} onClick={() => img.pick('banner')}>
-            {img.busy === 'banner' ? t('Загрузка…') : me.banner ? t('Сменить баннер') : t('Загрузить баннер')}
-          </button>
-          {me.avatar && (
-            <button type="button" className="btn btn-secondary btn-xs" disabled={img.busy !== null} onClick={() => img.remove('avatar')}>
+        <div className="account-edit-sections">
+          {me.avatar && <section>
+            <span className="field-label">{t('Аватар')}</span>
+            <ImageFramingFields kind="avatar" image={avatarImage} framing={avatar.framing} disabled={imageControlsDisabled}
+              onChange={(framing) => me.avatar && setAvatarDraft({ source: me.avatar, framing })} />
+            <button type="button" className="btn btn-secondary btn-xs" disabled={imageControlsDisabled} onClick={() => img.remove('avatar')}>
               {t('Убрать аватар')}
             </button>
-          )}
-          {me.banner && (
-            <button type="button" className="btn btn-secondary btn-xs" disabled={img.busy !== null} onClick={() => img.remove('banner')}>
+          </section>}
+          <section>
+            <span className="field-label">{t('Статус')}</span>
+            <StatusPicker app={app} />
+          </section>
+          {me.banner && <section>
+            <span className="field-label">{t('Баннер')}</span>
+            <ImageFramingFields kind="banner" image={bannerImage} framing={banner.framing} disabled={imageControlsDisabled}
+              onChange={(framing) => me.banner && setBannerDraft({ source: me.banner, framing })} />
+            <button type="button" className="btn btn-secondary btn-xs" disabled={imageControlsDisabled} onClick={() => img.remove('banner')}>
               {t('Убрать баннер')}
             </button>
-          )}
+          </section>}
         </div>
+        {img.busy && <span className="field-hint" role="status">{t('Загрузка…')}</span>}
       </AccountHead>
 
       <form className="card acc-card" onSubmit={submit}>
@@ -469,7 +514,7 @@ export function AccountEdit({ app, onDone }: { app: AppState; onDone: () => void
         <button type="button" className="btn btn-secondary" onClick={onDone}>
           {t('Отмена')}
         </button>
-        <button type="button" className="btn btn-primary" disabled={!dirty || saving} onClick={() => void save()}>
+        <button type="button" className="btn btn-primary" disabled={!dirty || saving || img.busy !== null} onClick={() => void save()}>
           {saving ? t('Сохраняем…') : t('Сохранить')}
         </button>
       </div>

@@ -93,6 +93,20 @@ async def rooms_participants(room_names: list[str]) -> dict[str, list]:
     return out
 
 
+async def room_participant_counts(room_names: list[str]) -> dict[str, int]:
+    if not LK_API_KEY or not LK_API_SECRET or not room_names:
+        return {}
+    try:
+        async with api.LiveKitAPI(LK_API_URL, LK_API_KEY, LK_API_SECRET) as lk:
+            rooms = await asyncio.wait_for(lk.room.list_rooms(api.ListRoomsRequest(names=room_names)), timeout=2)
+            return {room.name: room.num_participants for room in rooms.rooms}
+    except asyncio.TimeoutError:
+        return {}
+    except Exception as e:
+        print(f"Error fetching voice room counts: {e}")
+        return {}
+
+
 async def voice_identity_present(room: str, identity: str) -> bool | None:
     if not LK_API_KEY or not LK_API_SECRET:
         return None

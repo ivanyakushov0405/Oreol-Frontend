@@ -15,7 +15,7 @@ const LAYOUT = {
   mobile: {
     box: '0 0 390 844',
     glowBlur: 90,
-    torusBlur: 34,
+    torusBlur: 28,
     glows: [
       [10, 30, 310, 250],
       [370, 770, 260, 210],

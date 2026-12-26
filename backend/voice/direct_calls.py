@@ -74,24 +74,33 @@ async def restore_calls(uid, ws, resume_id):
             await ws.send_json({"type": "call-resume-missed", "id": resume_id})
 
 
-async def leave(call, uid, ws):
-    if call.sockets.get(uid) is not ws:
-        return
+def detach(call, uid):
     was_ringing = call.ringing
     del call.sockets[uid], calls[uid]
     call.media_checks.pop(uid, None)
     call.ringing = False
-    if not call.sockets:
+    closed = not call.sockets
+    if closed:
         rooms.pop(call.room, None)
+    return was_ringing, closed
+
+
+async def publish_leave(call, uid, was_ringing, closed):
+    if closed:
         if call.answered_at is not None:
             await update_call_log(call, "call-finished", max(1, int(monotonic() - call.answered_at)))
         elif was_ringing:
             await update_call_log(call, "call-unanswered")
     await publish(call, uid)
     await publish(call, call.peer(uid))
-    if not call.sockets:
+    if closed:
         from backend.voice.routes import close_voice_room
-        await close_voice_room(call.id)
+        asyncio.create_task(close_voice_room(call.id))
+
+
+async def leave(call, uid, ws):
+    if call.sockets.get(uid) is ws:
+        await publish_leave(call, uid, *detach(call, uid))
 
 
 async def end_after_disconnect(call, uid, ws):
@@ -218,8 +227,8 @@ async def handle_call(user, ws, data):
                 await emit(previous, "ended", call, call.names[call.peer(uid)])
             await publish(call, uid, ws)
             return
-        if await line_busy(uid, ws, data) or rooms.get(call.room) is not call:
-            return
+        current = calls.get(uid)
+        previous = detach(current, uid) if current else None
         call.sockets[uid] = ws
         calls[uid] = call
         expect_media(call, uid)
@@ -227,6 +236,8 @@ async def handle_call(user, ws, data):
         if call.answered_at is None:
             call.answered_at = monotonic()
             await update_call_log(call, "call-answered")
+        if current and previous is not None:
+            await publish_leave(current, uid, *previous)
         await publish(call, uid)
         await publish(call, call.peer(uid))
     elif action == "end":

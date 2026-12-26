@@ -1,12 +1,11 @@
 import { useRef, useState } from 'react';
 import type { AppState } from '../../app/useAppState';
 import { Icon, StrikeIcon } from '../../shared/icons';
-import { handleOf } from '../../shared/model';
 import { Avatar } from '../../shared/ui/Avatar';
 import { useMicLevel } from '../voice/micLevel';
 import { AccountMenu } from './AccountMenu';
 import { t } from '../../shared/i18n';
-import { userMenuProps, usernameMenuProps } from '../members/userMenu';
+import { CopyUsername, userMenuProps } from '../members/userMenu';
 import { DisplayName } from '../members/Nick';
 
 export function UserPanel({
@@ -50,7 +49,7 @@ export function UserPanel({
           title={t('Статус и аккаунт')} aria-haspopup="menu" aria-expanded={menu}>
           <b>{showServerNickname ? <DisplayName name={app.name} /> : app.me.displayName}</b>
         </button>
-        <span {...usernameMenuProps(app.name, app.notify)}>{handleOf(app.name)}</span>
+        <CopyUsername name={app.name} notify={app.notify} floatingFeedback />
       </div>
       <button
         className={'icon-btn mic-lvl' + (!v.micOn ? ' danger' : '')}

@@ -6,9 +6,9 @@ export type UserSection = 'account' | 'account-edit' | 'profile' | 'privacy' | '
 export type ServerSection = 'overview' | 'overview-edit' | 'channels' | 'roles' | 'members' | 'invites' | 'audit' | 'moderation';
 
 export function canOpenServerSection(section: ServerSection, server: Server, userId: number) {
+  if (section === 'overview') return true;
   if (section === 'invites') return server.private === false || server.ownerId === userId;
-  if (section === 'channels' || section === 'overview-edit' || section === 'audit' || section === 'moderation') return server.ownerId === userId;
-  return true;
+  return server.ownerId === userId;
 }
 
 export const isUserSection = (s: string | undefined): s is UserSection =>
@@ -47,3 +47,8 @@ export const SERVER_NAV: { id: ServerSection; label: string; icon: IconName; gro
   { id: 'audit', get label() { return t('Журнал аудита'); }, icon: 'search', get group() { return t('Модерация'); } },
   { id: 'moderation', get label() { return t('Модерация'); }, icon: 'bell' },
 ];
+
+export function serverSettingsNav(server: Server, userId: number) {
+  if (server.ownerId === userId) return SERVER_NAV;
+  return SERVER_NAV.filter(({ id }) => id === 'invites' && server.private === false);
+}

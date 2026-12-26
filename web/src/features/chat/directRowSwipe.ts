@@ -15,7 +15,7 @@ export function useDirectRowSwipe(list: RefObject<HTMLElement>, mobile: boolean)
     const element = list.current;
     if (!element || !mobile) return;
     let open: HTMLElement | null = null;
-    let gesture: { row: HTMLElement; id: number; x: number; y: number; initial: number; width: number; radius: number; distance: number; active: boolean } | null = null;
+    let gesture: { row: HTMLElement; serverRow: Element | null; id: number; x: number; y: number; initial: number; width: number; radius: number; distance: number; active: boolean } | null = null;
     let swallow = false;
     let lastTouch: { x: number; y: number } | null = null;
     const closing = new Map<HTMLElement, number>();
@@ -60,16 +60,24 @@ export function useDirectRowSwipe(list: RefObject<HTMLElement>, mobile: boolean)
       const width = row.querySelector<HTMLElement>('.direct-swipe-actions')?.offsetWidth ?? 0;
       if (!width) return;
       const initial = parseFloat(row.style.getPropertyValue('--direct-swipe-distance')) || 0;
-      gesture = { row, id: e.pointerId, x: e.clientX, y: e.clientY, initial, width, radius: row.offsetHeight / 2, distance: initial, active: false };
+      gesture = { row, serverRow: target.closest('.server-list-row'), id: e.pointerId, x: e.clientX, y: e.clientY, initial, width, radius: row.offsetHeight / 2, distance: initial, active: false };
     };
 
     const move = (e: PointerEvent) => {
       const g = gesture;
       if (!g || g.id !== e.pointerId) return;
+      if (!g.active && (g.serverRow?.hasAttribute('data-server-lifted') || g.row.parentElement?.hasAttribute('data-server-folding'))) {
+        gesture = null;
+        return;
+      }
       const dx = e.clientX - g.x;
       const dy = e.clientY - g.y;
       if (!g.active) {
-        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { gesture = null; return; }
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+          gesture = null;
+          if (open === g.row) settle(g.row, false);
+          return;
+        }
         if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.25 || (dx > 0 && g.initial === 0)) return;
         g.active = true;
         if (open && open !== g.row) settle(open, false);
@@ -103,6 +111,7 @@ export function useDirectRowSwipe(list: RefObject<HTMLElement>, mobile: boolean)
       } else if (open && target.closest('.direct-swipe-actions')) settle(open, false);
     };
     const outside = (e: PointerEvent) => { if (open && !open.contains(e.target as Node)) settle(open, false); };
+    const scroll = () => { if (open && !gesture?.active) settle(open, false); };
     const tstart = (e: TouchEvent) => {
       const t = e.touches[0];
       lastTouch = e.touches.length === 1 && t ? { x: t.clientX, y: t.clientY } : null;
@@ -122,6 +131,7 @@ export function useDirectRowSwipe(list: RefObject<HTMLElement>, mobile: boolean)
     element.addEventListener('click', click, true);
     element.addEventListener('touchstart', tstart, { passive: true });
     element.addEventListener('touchmove', tmove, { passive: false });
+    element.addEventListener('scroll', scroll, { passive: true });
     window.addEventListener('touchend', tend, { passive: true });
     window.addEventListener('touchcancel', tend, { passive: true });
     document.addEventListener('pointerdown', outside, true);
@@ -133,6 +143,7 @@ export function useDirectRowSwipe(list: RefObject<HTMLElement>, mobile: boolean)
       element.removeEventListener('click', click, true);
       element.removeEventListener('touchstart', tstart);
       element.removeEventListener('touchmove', tmove);
+      element.removeEventListener('scroll', scroll);
       window.removeEventListener('touchend', tend);
       window.removeEventListener('touchcancel', tend);
       document.removeEventListener('pointerdown', outside, true);

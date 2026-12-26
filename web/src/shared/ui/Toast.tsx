@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from '../icons';
 
 export type ToastKind = 'info' | 'success' | 'error';
@@ -31,11 +32,11 @@ export function useToast() {
   }, [msg]);
   const show = useCallback((text: string | null, kind: ToastKind = 'info') => setMsg(text ? { text, kind, id: Date.now() } : null), []);
   return {
-    toast: msg ? (
+    toast: msg ? createPortal(
       <div ref={toastRef} key={msg.id} className={`toast toast-${msg.kind}`} role={msg.kind === 'error' ? 'alert' : 'status'}>
         {msg.kind !== 'info' && <Icon name={msg.kind === 'success' ? 'check' : 'alert'} />}
         <span>{msg.text}</span>
-      </div>
+      </div>, document.body,
     ) : null,
     show,
   };

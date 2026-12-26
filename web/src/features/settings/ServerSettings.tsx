@@ -1,14 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { AppState } from '../../app/useAppState';
-import { api, ApiError } from '../../shared/api';
+import { api, ApiError, type ImageFraming } from '../../shared/api';
 import { Icon } from '../../shared/icons';
 import { EVERYONE_ROLE_NAME, handleOf, SERVER_DELETED, SERVER_LEFT, SERVER_UPDATED, type Server } from '../../shared/model';
-import { Avatar } from '../../shared/ui/Avatar';
+import { Avatar, DEFAULT_IMAGE_FRAMING } from '../../shared/ui/Avatar';
 import { Dialog } from '../../shared/ui/Dialog';
 import { HoldButton } from '../../shared/ui/HoldButton';
+import { ImageFramingFields } from '../../shared/ui/ImageFramingFields';
 import { ServerInvites } from '../servers/ServerInvites';
 import { DisplayName } from '../members/Nick';
-import { ServerCard, ServerCardImages, SERVER_GRADIENTS } from '../servers/ServerCard';
+import { currentServerPresence, ServerCard, ServerCardImages } from '../servers/ServerCard';
 import { ChannelsSettings } from './ChannelsSettings';
 import { RolesEditor } from './RolesEditor';
 import { Toggle } from './Toggle';
@@ -18,12 +19,11 @@ import { t } from '../../shared/i18n';
 
 export function ServerSettingsBody({ app, section, onSection }: { app: AppState; section: ServerSection; onSection: (value: ServerSection) => void }) {
   const canEdit = app.server.ownerId === app.me.id;
-  const counts = { memberCount: app.members.length, onlineCount: app.membersOnline.length };
   switch (canOpenServerSection(section, app.server, app.me.id) ? section : 'overview') {
     case 'overview-edit':
       return <div className="server-overview"><ServerOverviewFields key={app.server.id} server={app.server} onDone={() => onSection('overview')} /></div>;
     case 'overview':
-      return <ServerOverview key={app.server.id} server={app.server} canEdit={canEdit} {...counts} onEdit={() => onSection('overview-edit')} />;
+      return <ServerOverview key={app.server.id} app={app} canEdit={canEdit} onEdit={() => onSection('overview-edit')} />;
     case 'roles':
       return <RolesEditor key={app.server.id} app={app} canEdit={canEdit} />;
     case 'members':
@@ -46,7 +46,7 @@ export function ServerSettingsBody({ app, section, onSection }: { app: AppState;
     case 'channels':
       return <ChannelsSettings app={app} />;
     case 'invites':
-      return <ServerInvites key={app.server.id} serverId={app.server.id} />;
+      return <ServerInvites key={app.server.id} server={app.server} />;
     case 'audit':
       return <Soon title={t('Журнал аудита')} />;
     case 'moderation':
@@ -54,10 +54,11 @@ export function ServerSettingsBody({ app, section, onSection }: { app: AppState;
   }
 }
 
-function ServerOverview({ server, canEdit, memberCount, onlineCount, onEdit }: { server: Server; canEdit: boolean; memberCount: number; onlineCount: number; onEdit: () => void }) {
+function ServerOverview({ app, canEdit, onEdit }: { app: AppState; canEdit: boolean; onEdit: () => void }) {
+  const { server } = app;
   return (
     <div className="server-overview">
-      <ServerCard server={server} memberCount={memberCount} onlineCount={onlineCount} showPrivacy
+      <ServerCard server={server} presence={currentServerPresence(app)} showPrivacy
         typeLabel={server.private === false ? t('Публичный') : t('Приватный')}>
         <b>{t('Роли')}</b>
         <div className="server-card-roles">
@@ -90,9 +91,10 @@ function useImagePreview(file: File | null) {
 function ServerOverviewFields({ server, onDone }: { server: Server; onDone: () => void }) {
   const [name, setName] = useState<string | null>(null);
   const [about, setAbout] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [bannerFile, setBannerFile] = useState<File | null>(null);
+  const [avatarFraming, setAvatarFraming] = useState<ImageFraming>();
+  const [bannerFraming, setBannerFraming] = useState<ImageFraming>();
   const [removeAvatar, setRemoveAvatar] = useState(false);
   const [removeBanner, setRemoveBanner] = useState(false);
   const [privacy, setPrivacy] = useState<boolean>();
@@ -101,19 +103,20 @@ function ServerOverviewFields({ server, onDone }: { server: Server; onDone: () =
   const bannerInput = useRef<HTMLInputElement>(null);
   const avatarPreview = useImagePreview(avatarFile);
   const bannerPreview = useImagePreview(bannerFile);
+  const [avatarImage, setAvatarImage] = useState<HTMLImageElement | null>(null);
+  const [bannerImage, setBannerImage] = useState<HTMLImageElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const draftName = name ?? server.name;
   const draftAbout = about ?? server.about;
   const savedPrivacy = server.private !== false;
   const draftPrivacy = privacy ?? savedPrivacy;
-  const savedBanner = server.bannerGradient ?? server.gradient;
-  const draftBanner = banner ?? savedBanner;
-  const draftAvatarGradient = banner ?? server.gradient;
   const hasAvatar = !!(avatarFile || (!removeAvatar && server.avatar));
   const hasBanner = !!(bannerFile || (!removeBanner && server.banner));
+  const draftAvatarFraming = avatarFraming ?? (avatarFile ? DEFAULT_IMAGE_FRAMING : server.avatarFraming ?? DEFAULT_IMAGE_FRAMING);
+  const draftBannerFraming = bannerFraming ?? (bannerFile ? DEFAULT_IMAGE_FRAMING : server.bannerFraming ?? DEFAULT_IMAGE_FRAMING);
   const dirty = draftName.trim() !== server.name || draftAbout.trim() !== server.about || draftPrivacy !== savedPrivacy ||
-    (banner !== null && (draftBanner !== savedBanner || draftAvatarGradient !== server.gradient)) || !!avatarFile || !!bannerFile ||
+    !!avatarFile || !!bannerFile || !!avatarFraming || !!bannerFraming ||
     (removeAvatar && !!server.avatar) || (removeBanner && !!server.banner);
   return (
     <form className="server-edit-form" onSubmit={async (e) => {
@@ -126,11 +129,18 @@ function ServerOverviewFields({ server, onDone }: { server: Server; onDone: () =
         if (name !== null) body.set('name', name);
         if (about !== null) body.set('about', about);
         if (draftPrivacy !== savedPrivacy) body.set('private', String(draftPrivacy));
-        if (banner !== null) body.set('bannerGradient', banner);
         if (avatarFile) body.set('avatar', avatarFile);
         else if (removeAvatar) body.set('removeAvatar', 'true');
         if (bannerFile) body.set('banner', bannerFile);
         else if (removeBanner) body.set('removeBanner', 'true');
+        if (avatarFraming && hasAvatar) {
+          body.set('avatarFraming', JSON.stringify(avatarFraming));
+          if (!avatarFile && server.avatar) body.set('avatarSource', server.avatar);
+        }
+        if (bannerFraming && hasBanner) {
+          body.set('bannerFraming', JSON.stringify(bannerFraming));
+          if (!bannerFile && server.banner) body.set('bannerSource', server.banner);
+        }
         const { server: fresh } = await api<{ server: Server }>(`/api/servers/${encodeURIComponent(server.id)}`, { method: 'PATCH', body });
         window.dispatchEvent(new CustomEvent<Server>(SERVER_UPDATED, { detail: fresh }));
         onDone();
@@ -141,62 +151,65 @@ function ServerOverviewFields({ server, onDone }: { server: Server; onDone: () =
       }
     }}>
       <div className="card profile-card server-overview-card server-edit-card">
-        <ServerCardImages server={{ ...server, gradient: draftAvatarGradient, short: Array.from(draftName.trim()).slice(0, 2).join('').toUpperCase(),
+        <ServerCardImages server={{ ...server,
+          short: draftName.trim().replace(/\s+/g, ' ') === server.name ? server.short : (Array.from(draftName.trim())[0] ?? '').toUpperCase(),
           avatar: avatarPreview ?? (removeAvatar ? null : server.avatar),
-          banner: bannerPreview ?? (removeBanner ? null : server.banner), bannerGradient: draftBanner }} />
-        <div className="upload-actions server-edit-uploads">
-          <input hidden type="file" ref={avatarInput} accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => {
-            const file = e.currentTarget.files?.[0];
-            if (file) setAvatarFile(file);
-            e.currentTarget.value = '';
-          }} />
-          <input hidden type="file" ref={bannerInput} accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => {
-            const file = e.currentTarget.files?.[0];
-            if (file) setBannerFile(file);
-            e.currentTarget.value = '';
-          }} />
-          <button type="button" className="btn btn-secondary btn-xs" disabled={saving} onClick={() => avatarInput.current?.click()}>
-            {hasAvatar ? t('Сменить аватар') : t('Загрузить аватар')}
-          </button>
-          <button type="button" className="btn btn-secondary btn-xs" disabled={saving} onClick={() => bannerInput.current?.click()}>
-            {hasBanner ? t('Сменить баннер') : t('Загрузить баннер')}
-          </button>
-          {hasAvatar && <button type="button" className="btn btn-secondary btn-xs" disabled={saving} onClick={() => {
-            setAvatarFile(null);
-            setRemoveAvatar(true);
-          }}>{t('Убрать аватар')}</button>}
-          {hasBanner && <button type="button" className="btn btn-secondary btn-xs" disabled={saving} onClick={() => {
-            setBannerFile(null);
-            setRemoveBanner(true);
-          }}>{t('Убрать баннер')}</button>}
-        </div>
-      <div className="acc-list server-edit-fields">
-        <fieldset className="server-banner-picker" disabled={saving}>
-          <legend className="field-label">{t('Градиент фона')}</legend>
-          <div className="server-avatar-options">
-            {SERVER_GRADIENTS.map((gradient, index) => (
-              <label className="server-gradient-option" key={gradient} style={{ background: gradient }}>
-                <input type="radio" name="banner-gradient" checked={gradient === draftBanner && gradient === draftAvatarGradient} onChange={() => setBanner(gradient)}
-                  aria-label={t('Градиент {0}', { 0: index + 1 })} />
-              </label>
-            ))}
+          banner: bannerPreview ?? (removeBanner ? null : server.banner),
+          avatarFraming: draftAvatarFraming, bannerFraming: draftBannerFraming }}
+          edit={{ disabled: saving, onAvatar: () => avatarInput.current?.click(), onBanner: () => bannerInput.current?.click(),
+            avatarImageRef: setAvatarImage, bannerImageRef: setBannerImage }} />
+        <input hidden type="file" ref={avatarInput} accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          if (file) {
+            setAvatarFile(file);
+            setAvatarFraming(undefined);
+            setRemoveAvatar(false);
+          }
+          e.currentTarget.value = '';
+        }} />
+        <input hidden type="file" ref={bannerInput} accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          if (file) {
+            setBannerFile(file);
+            setBannerFraming(undefined);
+            setRemoveBanner(false);
+          }
+          e.currentTarget.value = '';
+        }} />
+        <div className="acc-list server-edit-fields">
+          {hasAvatar && <section className="acc-input">
+            <span className="field-label">{t('Аватар')}</span>
+            <ImageFramingFields kind="avatar" image={avatarImage} framing={draftAvatarFraming} disabled={saving} onChange={setAvatarFraming} />
+            <button type="button" className="btn btn-secondary btn-xs" disabled={saving} onClick={() => {
+              setAvatarFile(null);
+              setAvatarFraming(undefined);
+              setRemoveAvatar(true);
+            }}>{t('Убрать аватар')}</button>
+          </section>}
+          {hasBanner && <section className="acc-input">
+            <span className="field-label">{t('Баннер')}</span>
+            <ImageFramingFields kind="banner" image={bannerImage} framing={draftBannerFraming} disabled={saving} onChange={setBannerFraming} />
+            <button type="button" className="btn btn-secondary btn-xs" disabled={saving} onClick={() => {
+              setBannerFile(null);
+              setBannerFraming(undefined);
+              setRemoveBanner(true);
+            }}>{t('Убрать баннер')}</button>
+          </section>}
+          <label className="acc-input">
+            <span className="field-label">{t('Название сервера')}</span>
+            <input className="input" value={draftName} maxLength={48} required disabled={saving} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label className="acc-input">
+            <span className="field-label">{t('Описание')}</span>
+            <textarea className="input textarea" rows={3} value={draftAbout} maxLength={190} disabled={saving} onChange={(e) => setAbout(e.target.value)} />
+            <span className="field-hint">{draftAbout.length}/190</span>
+          </label>
+          <div className="server-privacy-row">
+            <span id={privacyLabel}>{t('Приватный')}</span>
+            <Toggle on={draftPrivacy} onChange={setPrivacy} disabled={saving} labelledBy={privacyLabel} />
           </div>
-        </fieldset>
-        <label className="acc-input">
-          <span className="field-label">{t('Название сервера')}</span>
-          <input className="input" value={draftName} maxLength={48} required disabled={saving} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label className="acc-input">
-          <span className="field-label">{t('Описание')}</span>
-          <textarea className="input textarea" rows={3} value={draftAbout} maxLength={190} disabled={saving} onChange={(e) => setAbout(e.target.value)} />
-          <span className="field-hint">{draftAbout.length}/190</span>
-        </label>
-        <div className="server-privacy-row">
-          <span id={privacyLabel}>{t('Приватный')}</span>
-          <Toggle on={draftPrivacy} onChange={setPrivacy} disabled={saving} labelledBy={privacyLabel} />
         </div>
-      </div>
-      {error && <span className="field-hint error" role="alert">{error}</span>}
+        {error && <span className="field-hint error" role="alert">{error}</span>}
       </div>
       <div className="acc-actions-end">
         <button type="button" className="btn btn-secondary" disabled={saving} onClick={onDone}>{t('Отмена')}</button>
@@ -263,20 +276,6 @@ function DeleteServer({ server }: { server: Server }) {
         </Dialog>
       )}
     </div>
-  );
-}
-
-export function LeaveServerButton({ app, mobile = false }: { app: AppState; mobile?: boolean }) {
-  const [open, setOpen] = useState(false);
-  if (app.server.ownerId === app.me.id) return null;
-  return (
-    <>
-      <button type="button" className={mobile ? 'm-item danger' : 'nav-item danger'} data-ico="logout" onClick={() => setOpen(true)}>
-        <span className="si"><Icon name="logout" size={18} /></span>
-        {t('Выйти с сервера')}
-      </button>
-      {open && <LeaveServerDialog app={app} server={app.server} onClose={() => setOpen(false)} />}
-    </>
   );
 }
 

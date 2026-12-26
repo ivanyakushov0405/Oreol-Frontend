@@ -1,4 +1,5 @@
 import { lang, t } from './i18n';
+import type { ImageFraming } from './api';
 
 export type Status = 'online' | 'idle' | 'dnd' | 'offline';
 
@@ -30,7 +31,7 @@ export interface ServerRole {
 
 export const OWNER_ROLE_COLOR = 'var(--accent-cyan-text)';
 export const EVERYONE_ROLE_NAME = 'everyone';
-export const EVERYONE_ROLE_DOT_COLOR = 'var(--role-everyone, #5c7590)';
+export const EVERYONE_ROLE_DOT_COLOR = 'var(--role-everyone)';
 
 export interface Server {
   id: string;
@@ -41,6 +42,8 @@ export interface Server {
   bannerGradient?: string | null;
   banner?: string | null;
   avatar?: string | null;
+  avatarFraming?: ImageFraming | null;
+  bannerFraming?: ImageFraming | null;
   ownerId?: number | null;
   private?: boolean;
   categories: Category[];
@@ -56,11 +59,12 @@ export function localizeServer(s: Server): Server {
   return {
     ...s,
     categories: (s.categories ?? []).map((g) => (g.name ? g : { ...g, name: g.base === 'voice' ? t('Голосовые каналы') : t('Текстовые каналы') })),
-    channels: s.channels.map((c) => (c.name ? c : { ...c, name: c.welcome ? t('Добро пожаловать') : c.kind === 'voice' ? t('Основной войс') : t('Основной чат') })),
+    channels: s.channels.map((c) => (c.name ? c : { ...c, name: c.welcome ? t('Новые участники') : c.kind === 'voice' ? t('Основной войс') : t('Основной чат') })),
   };
 }
 
 export type ServerId = Server['id'];
+export type ServerMemberCounts = Record<ServerId, { total: number; online: number }>;
 
 /** Window event with a fresh copy of one server (a channel was added): the server list replaces it. */
 export const SERVER_UPDATED = 'oreol:server-updated';
@@ -71,14 +75,15 @@ export const SERVER_NICKNAME_CHANGED = 'oreol:server-nickname-changed';
 export type ServerMemberRemoved = { serverId: string; username: string };
 export type ServerNicknameChange = { serverId: string; username: string; nickname: string };
 
-export function serverBackground(server: Pick<Server, 'avatar' | 'gradient'>) {
-  return server.avatar ? `url("${server.avatar}") center / cover no-repeat, ${server.gradient}` : server.gradient;
+export function serverBackground(server: Pick<Server, 'avatar' | 'avatarFraming' | 'gradient'>) {
+  return server.avatar && !server.avatarFraming ? `url("${server.avatar}") center / cover no-repeat, ${server.gradient}` : server.gradient;
 }
 
 export type WelcomePart = { type: 'text' | 'bold' | 'mention'; text: string; user?: string };
 
 export interface ChatMessage {
   id: string | number;
+  clientSendId?: string;
   /** Deleted message still on screen while its leave animation plays (client only). */
   leaving?: boolean;
   user: string;
@@ -88,9 +93,10 @@ export interface ChatMessage {
   pinned?: boolean;
   reply?: { id: number | string; user?: string; content?: string; photo?: string | null; deleted?: boolean } | null;
   fwd?: { user: string; ts: string | null } | null;
-  serverAuthor?: Pick<Server, 'name' | 'short' | 'avatar' | 'gradient'> & { id?: string; channelId?: string; channelName?: string };
+  serverAuthor?: Pick<Server, 'name' | 'short' | 'avatar' | 'avatarFraming' | 'gradient'> & { id?: string; channelId?: string; channelName?: string };
   welcomeData?: { count?: number; parts?: WelcomePart[] };
   joinAvatar?: string;
+  joinBanner?: string;
   sys?: string | null;
   replies?: number;
   attachments?: Attachment[];
@@ -98,7 +104,7 @@ export interface ChatMessage {
 }
 
 export function isUnreadMessage(m: Pick<ChatMessage, 'sys' | 'user'>, me: string) {
-  return m.user !== me && (!m.sys || m.sys === 'pin' || m.sys === 'member-joined' || m.sys === 'server-welcome');
+  return m.user !== me && (!m.sys || m.sys === 'pin' || m.sys === 'member-joined' || m.sys === 'member-left' || m.sys === 'server-welcome');
 }
 
 export interface Reaction {
@@ -106,7 +112,7 @@ export interface Reaction {
   users: string[];
 }
 
-export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '👎', '🤡', '🎉', '🙏'];
+export const REACTIONS = ['👍', '❤️', '😂', '😢', '🔥', '👎', '🤡', '🎉', '🙏'];
 
 export interface Attachment {
   color?: string;
@@ -196,11 +202,11 @@ export function handleOf(name: string) {
 }
 
 const AVATAR_GRADS = [
-  'linear-gradient(135deg,#00e5ff,#2f7bff)',
-  'linear-gradient(135deg,#9a8bff,#6342e8)',
-  'linear-gradient(135deg,#ffb36b,#ff5c7a)',
-  'linear-gradient(135deg,#3ddc97,#00a8cc)',
-  'linear-gradient(135deg,#ff6fd8,#7a5cff)',
+  'linear-gradient(135deg, var(--grad-start), var(--grad-mid))',
+  'linear-gradient(135deg, var(--role-blue), var(--grad-end))',
+  'linear-gradient(135deg, var(--name-3), var(--role-admin))',
+  'linear-gradient(135deg, var(--role-healer), var(--role-moderator))',
+  'linear-gradient(135deg, var(--role-pink), var(--role-raid-lead))',
 ];
 
 function hash(s: string) {

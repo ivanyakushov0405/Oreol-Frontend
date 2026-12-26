@@ -1,7 +1,10 @@
 import { Icon } from '../../shared/icons';
+import { useState } from 'react';
 import { flushSync } from 'react-dom';
 import { systemTheme, type AppState, type ThemePref } from '../../app/useAppState';
 import { AccountEdit, AccountView } from './AccountSettings';
+import { useDirectChats } from '../chat/DirectChats';
+import { Avatar } from '../../shared/ui/Avatar';
 import { Toggle } from './Toggle';
 import { CameraSettings, SoundSettings, VoiceDevices } from './VoiceSettings';
 import { VoiceShortcutSettings } from './VoiceShortcutSettings';
@@ -18,9 +21,9 @@ const LANGS: { id: Lang; label: string; hint: string }[] = [
 
 const THEME_LABEL: Record<ThemePref, string> = { get system() { return t('Как в системе'); }, get dark() { return t('Тёмная'); }, get light() { return t('Светлая'); } };
 const THEME_PREVIEW: Record<ThemePref, string> = {
-  dark: 'linear-gradient(135deg,#040a14,#0e2238 60%,#2f7bff)',
-  light: 'linear-gradient(135deg,#ffffff,#eef4fb 60%,#9fc2ff)',
-  system: 'linear-gradient(135deg,#040a14,#0e2238 49.5%,#eef4fb 50.5%,#9fc2ff)',
+  dark: 'linear-gradient(135deg, var(--dark-base), var(--dark-bubble) 60%, var(--brand-blue))',
+  light: 'linear-gradient(135deg, var(--white), var(--light-base) 60%, var(--light-blue))',
+  system: 'linear-gradient(135deg, var(--dark-base), var(--dark-bubble) 49.5%, var(--light-base) 50.5%, var(--light-blue))',
 };
 
 let activeThemeTransition: ViewTransition | null = null;
@@ -82,6 +85,33 @@ export function Soon({ title, text }: { title: string; text?: string }) {
       </p>
     </div>
   );
+}
+
+function BlockedUsers({ notify }: { notify: AppState['notify'] }) {
+  const { blockedUsers, blockedError, refreshFriends, setUserBlocked } = useDirectChats();
+  const [unblocking, setUnblocking] = useState<string>();
+  return <section className="card friend-card">
+    <h2>{t('Заблокированные')}</h2>
+    {blockedError ? <div className="empty-state" role="alert">
+      <span>{blockedError}</span>
+      <button type="button" className="btn btn-secondary" onClick={refreshFriends}>{t('Повторить')}</button>
+    </div> : !blockedUsers ? <p className="hint" role="status">{t('Загружаем список заблокированных…')}</p>
+      : !blockedUsers.length ? <p className="hint">{t('Здесь пока никого нет.')}</p>
+      : blockedUsers.map((user) => <div key={user.username} className="friend-row">
+        <div className="direct-peer blocked-peer">
+          <Avatar name={user.username} size={36} />
+          <span className="direct-peer-info"><b>{user.displayName}</b><span className="direct-peer-preview">@{user.username}</span></span>
+        </div>
+        <button type="button" className="btn btn-secondary" disabled={unblocking !== undefined} onClick={async () => {
+          setUnblocking(user.username);
+          try {
+            await setUserBlocked(user.username, false);
+          } catch (error) {
+            notify((error as Error).message, 'error');
+          } finally { setUnblocking(undefined); }
+        }}><Icon name="shield" size={20} />{t('Разблокировать')}</button>
+      </div>)}
+  </section>;
 }
 
 export function UserSettingsBody({
@@ -236,6 +266,6 @@ export function UserSettingsBody({
     case 'notifications':
       return <Soon title={t('Уведомления')} />;
     case 'blocked':
-      return <Soon title={t('Заблокированные')} text={t('Здесь пока никого нет.')} />;
+      return <BlockedUsers notify={app.notify} />;
   }
 }

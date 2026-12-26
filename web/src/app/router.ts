@@ -5,17 +5,21 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 // /                                   home (last server)
 // /chats                              direct messages (desktop), Chats tab (mobile)
 // /you                                You tab (mobile)
+// /servers                            server list (mobile)
 // /servers/:sid                       server
 // /servers/:sid/:cid                  channel (text or voice)
 // /servers/:sid/:cid/chat             voice channel chat
 // /servers/:sid/members               members (mobile)
 // /servers/:sid/settings[/:section]   server settings
 // /settings[/:section]                user settings
+// /login, /register                   authentication
 
 export type Route =
   | { name: 'home' }
+  | { name: 'servers' }
   | { name: 'chats' }
   | { name: 'you' }
+  | { name: 'login' | 'register' }
   | { name: 'settings'; section?: string }
   | { name: 'server'; sid: string; cid?: string; sub?: 'chat' | 'members' | 'settings'; section?: string };
 
@@ -26,7 +30,9 @@ export function parseRoute(path: string): Route {
   if (!p.length) return { name: 'home' };
   if (p[0] === 'chats') return { name: 'chats' };
   if (p[0] === 'you') return { name: 'you' };
+  if (p.length === 1 && (p[0] === 'login' || p[0] === 'register')) return { name: p[0] };
   if (p[0] === 'settings') return { name: 'settings', section: seg(p[1]) };
+  if (p[0] === 'servers' && !p[1]) return { name: 'servers' };
   if (p[0] === 'servers' && p[1]) {
     const sid = seg(p[1])!;
     if (p[2] === 'members') return { name: 'server', sid, sub: 'members' };
@@ -39,14 +45,25 @@ export function parseRoute(path: string): Route {
 
 const enc = encodeURIComponent;
 export const paths = {
+  auth: (page: 'login' | 'register', next?: string) => `/${page}${next ? `?next=${enc(next)}` : ''}`,
   chats: () => '/chats',
   you: () => '/you',
   settings: (section?: string | null) => (section ? `/settings/${enc(section)}` : '/settings'),
+  servers: () => '/servers',
   server: (sid: string) => `/servers/${enc(sid)}`,
   channel: (sid: string, cid: string, chat = false) => `/servers/${enc(sid)}/${enc(cid)}${chat ? '/chat' : ''}`,
   members: (sid: string) => `/servers/${enc(sid)}/members`,
   serverSettings: (sid: string, section?: string | null) => `/servers/${enc(sid)}/settings${section ? `/${enc(section)}` : ''}`,
 };
+
+export function authServerDestination() {
+  const { pathname, search, origin } = location;
+  const target = /^\/(?:login|register)\/?$/.test(pathname) ? new URLSearchParams(search).get('next') : pathname;
+  if (!target?.startsWith('/servers/')) return undefined;
+  const path = new URL(target, origin).pathname;
+  const id = /^\/servers\/([a-f0-9]{24})(?:\/|$)/.exec(path)?.[1];
+  return id ? { path, id } : undefined;
+}
 
 /** Moving "up": a nested screen closed (channel to server) or settings/members on top were closed. */
 const OVERLAY = /(^|\/)(settings|members)(\/|$)/;

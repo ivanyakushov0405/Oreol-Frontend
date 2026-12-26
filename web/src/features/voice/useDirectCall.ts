@@ -32,6 +32,7 @@ function saveDirectCall(id?: string) {
 export function useDirectCall(app: AppState, socket: RefObject<WebSocket | null>, open: (peer: string) => Promise<{ room: string }>) {
   const [rooms, setRooms] = useState<Record<string, Call>>({});
   const current = useRef<Record<string, Call>>({});
+  const accepting = useRef<string>();
   const update = (room: string, call?: Call) => {
     const next = { ...current.current };
     if (call) next[room] = call;
@@ -40,15 +41,16 @@ export function useDirectCall(app: AppState, socket: RefObject<WebSocket | null>
     setRooms(next);
   };
   const call = Object.values(rooms).find(joined);
-  const incoming = Object.values(rooms).find((item) => item.state === 'incoming' && !item.dismissed);
+  const incomingCalls = Object.values(rooms).filter((item) => item.state === 'incoming' && !item.dismissed);
 
   const send = (action: string, room: string, id?: string) => {
     if (socket.current?.readyState !== WebSocket.OPEN) {
       app.notify(t('Нет соединения'), 'error');
-      return;
+      return false;
     }
     const activeId = Object.values(current.current).find(joined)?.id ?? null;
     socket.current.send(JSON.stringify({ type: 'call', action, room, id, activeId }));
+    return true;
   };
   const start = async (peer: string) => {
     try {
@@ -56,14 +58,13 @@ export function useDirectCall(app: AppState, socket: RefObject<WebSocket | null>
       if (!joined(current.current[chat.room])) send('start', chat.room);
     } catch (err) { app.notify((err as Error).message, 'error'); }
   };
-  const respond = async (invite: Call, accept: boolean) => {
-    try {
-      if (accept) await open(invite.peer);
-      if (current.current[invite.room]?.id === invite.id) send(accept ? 'accept' : 'end', invite.room, invite.id);
-    } catch (err) { app.notify((err as Error).message, 'error'); }
+  const respond = (invite: Call, accept: boolean) => {
+    if (current.current[invite.room]?.id !== invite.id) return;
+    if (send(accept ? 'accept' : 'end', invite.room, invite.id) && accept) accepting.current = invite.id;
   };
   const receive = (event: CallEvent) => {
     if (event.state === 'error') {
+      accepting.current = undefined;
       if (event.reason) app.notify(serverText(event.reason), 'error');
       return;
     }
@@ -72,9 +73,10 @@ export function useDirectCall(app: AppState, socket: RefObject<WebSocket | null>
     if (event.state === 'ended' && previous?.id !== event.id) return;
     if (joined(previous) && (event.state === 'ended' || event.state === 'available')) {
       app.voice.leaveIfCurrent(previous.id);
-      saveDirectCall();
+      if (savedDirectCall() === previous.id) saveDirectCall();
     }
     if (event.state === 'ended') {
+      if (accepting.current === event.id) accepting.current = undefined;
       update(event.room);
     } else if ('peer' in event) {
       const sameCall = previous?.id === event.id ? previous : undefined;
@@ -88,21 +90,25 @@ export function useDirectCall(app: AppState, socket: RefObject<WebSocket | null>
       if (joined(event) && (!joined(previous) || previous.id !== event.id)) {
         saveDirectCall(event.id);
         void app.voice.join(event.id, event.room);
+        if (accepting.current === event.id) {
+          accepting.current = undefined;
+          void open(event.peer).catch((err: Error) => app.notify(err.message, 'error'));
+        }
       }
     }
   };
   useEffect(() => {
     if (call && app.voice.server !== call.id) send('end', call.room, call.id);
   }, [call, app.voice.server]);
-  const incomingId = incoming?.id;
-  const outgoingRingStartedAt = call?.ringStartedAt;
+  const ringing = incomingCalls.length > 0 || call?.state === 'outgoing';
   useEffect(() => {
-    const startedAt = incomingId ? Date.now() : outgoingRingStartedAt;
-    if (startedAt === undefined) return;
+    if (!ringing) return;
+    const startedAt = Date.now();
     let timer: number;
     let nextRing = startedAt + CALL_RING_PERIOD_MS;
     let stop = playSound('incoming-call');
     const repeat = () => {
+      stop?.();
       stop = playSound('incoming-call');
       nextRing += CALL_RING_PERIOD_MS;
       schedule();
@@ -117,20 +123,21 @@ export function useDirectCall(app: AppState, socket: RefObject<WebSocket | null>
       window.clearTimeout(timer);
       stop?.();
     };
-  }, [incomingId, outgoingRingStartedAt]);
+  }, [ringing]);
   const resumeMissed = (id: string) => {
     if (savedDirectCall() !== id) return;
     saveDirectCall();
     app.voice.leaveIfCurrent(id);
   };
   const disconnected = () => {
+    accepting.current = undefined;
     current.current = {};
     setRooms({});
   };
   const handlers = useRef({ receive, disconnected, resumeMissed });
   handlers.current = { receive, disconnected, resumeMissed };
   return {
-    call, rooms, incoming, start, respond, handlers,
+    call, rooms, incomingCalls, start, respond, handlers,
     end: () => { if (call) send('end', call.room, call.id); },
     dismiss: (invite: Call) => {
       if (current.current[invite.room]?.id !== invite.id) return;

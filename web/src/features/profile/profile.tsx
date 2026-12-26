@@ -1,3 +1,4 @@
+import { ServerAvatarPhoto } from '../servers/ServerImages';
 import { useDirectChats } from '../chat/DirectChats';
 import { directCallActivity } from '../voice/useDirectCall';
 import { presenceLine } from '../account/status';
@@ -7,13 +8,13 @@ import { paths } from '../../app/router';
 import type { AppState } from '../../app/useAppState';
 import { api, useUser, type Member } from '../../shared/api';
 import { Icon, type IconName } from '../../shared/icons';
-import { handleOf, nameColor, serverBackground, SERVER_NICKNAME_CHANGED, type Server, type ServerNicknameChange } from '../../shared/model';
+import { nameColor, serverBackground, SERVER_NICKNAME_CHANGED, type Server, type ServerNicknameChange } from '../../shared/model';
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { MENTION_EVENT } from '../chat/mentions';
 import { ZoomAvatar } from '../chat/Photos';
 import type { SheetNickname } from '../members/MemberCard';
 import { MemberRoles } from '../members/MemberRoles';
-import { openUserMenu, usernameMenuProps } from '../members/userMenu';
+import { CopyUsername, openUserMenu } from '../members/userMenu';
 
 import { dateFormat, t } from '../../shared/i18n';
 
@@ -160,7 +161,11 @@ export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, sh
             </> : <h2>{display}</h2>}
           </div>
           <div className="pm-sheet-swap">
-            <span className="mc-handle pm-sheet-compact">{display} · <span {...usernameMenuProps(name, app.notify)}>{handleOf(name)}</span></span>
+            <span className="mc-handle mc-handle-row pm-sheet-compact">
+              <span className="mc-handle-name">{display}</span>
+              <span aria-hidden="true">·</span>
+              <CopyUsername name={name} notify={app.notify} />
+            </span>
             <span className="mc-activity pm-sheet-presence">
               <i className={`pm-sheet-dot status-${status}`} aria-hidden="true" />
               <span className="pm-sheet-expanded">{activity}</span>
@@ -227,7 +232,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, sh
         <div className={sheet ? 'pm-sheet-info-content pm-sheet-expanded' : undefined} ref={fullInfo}>
         <section>
           <div className="mc-over">{t('Имя пользователя')}</div>
-          <div className="mc-value"><span {...usernameMenuProps(name, app.notify)}>{handleOf(name)}</span></div>
+          <div className="mc-value"><CopyUsername name={name} notify={app.notify} /></div>
         </section>
         {profile?.bio && (
           <section>
@@ -267,6 +272,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, sh
                   style={{ background: serverBackground(server), '--i': list.length - 1 - i + (shared.length > SHARED_ICONS ? 1 : 0) } as React.CSSProperties}
                 >
                   {!server.avatar && server.short}
+                  <ServerAvatarPhoto server={server} />
                 </span>
               ))}
               {shared && shared.length > SHARED_ICONS && (
@@ -290,6 +296,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, sh
                     onClick={() => open(server)}
                   >
                     {!server.avatar && server.short}
+                    <ServerAvatarPhoto server={server} />
                   </button>
                   <div className="pm-server-body">
                     <button type="button" className="pm-server-name" tabIndex={sharedOpen ? 0 : -1} onClick={() => open(server)}>
@@ -310,6 +317,7 @@ export function ProfileDetails({ app, name, onClose, sheetSince, serverOwner, sh
 
 function ProfileModal({ app, name, onClose }: { app: AppState; name: string; onClose: () => void }) {
   const profile = useUser(name);
+  const me = name === app.name;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
@@ -323,11 +331,18 @@ function ProfileModal({ app, name, onClose }: { app: AppState; name: string; onC
   return createPortal(
     <div className="dialog-backdrop profile-backdrop" onClick={onClose}>
       <div className="profile-modal" role="dialog" aria-label={t('Профиль {0}', { 0: profile?.displayName || name })} onClick={(e) => e.stopPropagation()}>
+        {me && <button type="button" className="pm-close pm-edit" aria-label={t('Редактировать профиль')} title={t('Редактировать профиль')}
+          onClick={() => {
+            onClose();
+            window.dispatchEvent(new Event(EDIT_PROFILE_EVENT));
+          }}>
+          <Icon name="pencil" size={18} />
+        </button>}
         <button type="button" className="pm-close" aria-label={t('Закрыть')} onClick={onClose}>
           <Icon name="close" size={18} />
         </button>
         <Banner name={name} />
-        <ProfileDetails app={app} name={name} onClose={onClose} />
+        <ProfileDetails app={app} name={name} onClose={onClose} hideActions={me} />
       </div>
     </div>,
     document.body,

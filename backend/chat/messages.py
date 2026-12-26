@@ -1,7 +1,9 @@
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
+from backend.accounts.auth import upload_url
 from backend.media.attachments import MAX_PHOTOS, attachments_of, drop_attachments, media_url, purge_s3_keys
 from backend.core.config import DB_NAME
 from backend.core.database import db, direct_chat_blocked, member_chat, welcome_room
@@ -58,7 +60,8 @@ def first_photo(conn, message_id: int) -> str | None:
     return media_url(a[0]) if a else None
 
 
-REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🔥", "👎", "🤡", "🎉", "🙏"]
+# Generated from the Unicode emoji catalog in web/src/features/chat/emojiData.ts.
+REACTION_EMOJI = frozenset(Path(__file__).with_name("reaction_emoji.txt").read_text(encoding="utf-8").splitlines())
 MAX_REACTIONS_PER_USER = 3  # distinct reactions per user per message
 
 
@@ -83,14 +86,21 @@ def msg_json(conn, r) -> dict:
         )
     author = None
     join_avatar = None
+    join_banner = None
     if r["sys"] == "member-joined":
-        member = conn.execute("SELECT avatar FROM users WHERE username = ?", (r["username"],)).fetchone()
-        if member and member["avatar"]:
-            join_avatar = "/api/uploads/avatars/" + member["avatar"]
+        member = conn.execute("SELECT avatar, banner FROM users WHERE username = ?", (r["username"],)).fetchone()
+        if member:
+            join_avatar = upload_url("avatars", member["avatar"])
+            join_banner = upload_url("banners", member["banner"])
     if r["sys"] == "server-welcome":
-        server = conn.execute("SELECT id, name, short, gradient, avatar FROM servers WHERE id = ?", (r["room"][:-len("-welcome")],)).fetchone()
+        server = conn.execute(
+            "SELECT id, name, short, gradient, avatar, avatar_framing FROM servers WHERE id = ?", (r["room"][:-len("-welcome")],),
+        ).fetchone()
         if server:
             author = dict(server)
+            framing = author.pop("avatar_framing")
+            if framing:
+                author["avatarFraming"] = json.loads(framing)
             if author["avatar"]:
                 author["avatar"] = "/api/uploads/servers/" + author["avatar"]
             channel = conn.execute("SELECT slug, name FROM channels WHERE room = ?", (r["room"],)).fetchone()
@@ -100,6 +110,7 @@ def msg_json(conn, r) -> dict:
     return {
         **({"serverAuthor": author} if author else {}),
         **({"joinAvatar": join_avatar} if join_avatar else {}),
+        **({"joinBanner": join_banner} if join_banner else {}),
         **({"welcomeData": json.loads(r["welcome_data"])} if r["welcome_data"] else {}),
         "id": r["id"],
         "user": r["username"],

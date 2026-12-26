@@ -205,6 +205,7 @@ export function useVoice(user: string) {
   const serverRef = useRef<string | null>(null);
   const channelRef = useRef<string | null>(null);
   const [state, setState] = useState<'idle' | 'connecting' | 'connected'>(() => (savedVoice() ? 'connecting' : 'idle'));
+  const [connectingPhase, setConnectingPhase] = useState<'authentication' | 'webrtc' | null>(null);
   useEffect(() => {
     voiceNow.on = state !== 'idle';
   }, [state]);
@@ -403,6 +404,7 @@ export function useVoice(user: string) {
     if (serverId.startsWith('call-')) saveVoice(null);
     setWhere(serverId, channelRoom);
     setError(null);
+    setConnectingPhase(null);
     setState('connecting');
     await pendingDisconnects.current.get(target)?.();
     let retryWithFullIce = false;
@@ -412,6 +414,7 @@ export function useVoice(user: string) {
       connectingRequest.current = request;
       let retryable = true;
       try {
+        setConnectingPhase('authentication');
         const tokenSentAt = Date.now();
         const response = fetch('/api/token', {
           method: 'POST',
@@ -607,6 +610,7 @@ export function useVoice(user: string) {
           // Request full ICE on retry only if signalling succeeded but media could not connect.
           const options = retryWithFullIce ? { disableIceLite: true } : undefined;
           room.once(RoomEvent.SignalConnected, () => { retryWithFullIce = true; });
+          setConnectingPhase('webrtc');
           const connection = room.connect(data.url, data.token, options);
           void connection.then(() => {
             if (request.signal.aborted && roomRef.current !== room) void room.disconnect().catch(() => undefined);
@@ -652,6 +656,7 @@ export function useVoice(user: string) {
           window.addEventListener('keydown', unlock, { signal: input.signal });
         }
         const started = serverId.startsWith('call-') ? resumeFrom ?? Date.now() : syncVoiceStart() ?? Date.now();
+        setConnectingPhase(null);
         setState('connected');
         setStartedAt(started);
         if (!serverId.startsWith('call-')) saveVoice({ server: serverId, channel: channelRoom, startedAt: started });
@@ -660,6 +665,7 @@ export function useVoice(user: string) {
         return;
       } catch (e) {
         if (joinAttempt.current !== attempt) return;
+        setConnectingPhase(null);
         request.abort();
         const failedRoom = roomRef.current;
         roomRef.current = null;
@@ -698,6 +704,7 @@ export function useVoice(user: string) {
   const leave = useCallback(() => {
     ++joinAttempt.current;
     connectingRequest.current?.abort();
+    setConnectingPhase(null);
     micStartingRef.current = false;
     saveVoice(null);
     if (!roomRef.current) {
@@ -859,21 +866,60 @@ export function useVoice(user: string) {
     return () => window.removeEventListener(FLIP_EVENT, onFlip);
   }, [refresh]);
 
+  const screenSharePending = useRef(false);
   const toggleScreen = useCallback(async () => {
     const room = roomRef.current;
-    if (!room) return;
-    const next = !room.localParticipant.isScreenShareEnabled;
+    if (!room || screenSharePending.current) return;
+    const participant = room.localParticipant;
+    const next = !participant.isScreenShareEnabled;
     if (next && !navigator.mediaDevices?.getDisplayMedia) {
       setError(t('Этот браузер не поддерживает демонстрацию экрана'));
       return;
     }
+    screenSharePending.current = true;
     try {
-      await room.localParticipant.setScreenShareEnabled(next, { audio: true });
-      if (room.localParticipant.isScreenShareEnabled === next) playSound(next ? 'share-on' : 'share-off');
+      if (next) {
+        const supported = navigator.mediaDevices.getSupportedConstraints() as MediaTrackSupportedConstraints & {
+          restrictOwnAudio?: boolean;
+        };
+        const restrictOwnAudio = supported.restrictOwnAudio === true;
+        const [video, audio] = await participant.createScreenTracks({
+          audio: restrictOwnAudio ? { restrictOwnAudio: true } : true,
+          systemAudio: restrictOwnAudio ? 'include' : 'exclude',
+          selfBrowserSurface: 'exclude',
+        });
+        const audioSettings = audio?.mediaStreamTrack.getSettings() as (MediaTrackSettings & {
+          restrictOwnAudio?: boolean;
+        }) | undefined;
+        const shareAudio = audio && (audioSettings?.restrictOwnAudio === true
+          || video.mediaStreamTrack.getSettings().displaySurface === 'browser');
+        if (!shareAudio) audio?.stop();
+        let published = false;
+        try {
+          if (roomRef.current !== room) return;
+          await participant.publishTrack(video);
+          if (shareAudio && video.mediaStreamTrack.readyState === 'live' && roomRef.current === room) {
+            await participant.publishTrack(audio);
+          }
+          published = true;
+        } finally {
+          if (!published || roomRef.current !== room || video.mediaStreamTrack.readyState === 'ended'
+            || !participant.getTrackPublication(Track.Source.ScreenShare)) {
+            video.stop();
+            audio?.stop();
+            await Promise.all([participant.unpublishTrack(video), audio && participant.unpublishTrack(audio)]);
+          }
+        }
+      } else {
+        await participant.setScreenShareEnabled(false);
+      }
+      if (roomRef.current === room && participant.isScreenShareEnabled === next) playSound(next ? 'share-on' : 'share-off');
     } catch {
       setError(t('Не удалось переключить демонстрацию экрана'));
+    } finally {
+      screenSharePending.current = false;
+      refresh();
     }
-    refresh();
   }, [refresh]);
 
   // Joined or left voice: tell everyone through the chat socket so their lists update without delay.
@@ -1001,6 +1047,7 @@ export function useVoice(user: string) {
   const local = peers.find((p) => p.isLocal);
   return {
     state,
+    connectingPhase,
     server,
     /** Room of the voice channel we are in (its chat room), null when not in voice. */
     channel,

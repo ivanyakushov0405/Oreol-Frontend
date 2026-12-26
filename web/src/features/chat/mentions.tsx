@@ -19,7 +19,7 @@ export function mentionsMe(text: string, myTag: string) {
   return false;
 }
 export function messageMentionsMe(message: Pick<ChatMessage, 'content' | 'sys' | 'welcomeData'>, tag: string, username: string) {
-  if (message.sys === 'member-joined') return false;
+  if (message.sys === 'member-joined' || message.sys === 'member-left') return false;
   const parts = message.welcomeData?.parts;
   return parts ? parts.some((part) => part.type === 'text' ? mentionsMe(part.text, tag) : part.type === 'mention' &&
     (part.user?.toLowerCase() === username.toLowerCase() || part.text.toLowerCase() === tag.toLowerCase())) : mentionsMe(message.content || '', tag);

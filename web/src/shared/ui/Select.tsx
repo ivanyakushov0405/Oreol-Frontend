@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../icons';
 
-export type SelectOption = { id: string; label: string };
+export type SelectOption = { id: string; label: ReactNode };
 
 /** A dropdown drawn by the app (glass list), not the native select the OS draws. */
-export function Select({ value, options: opts, onChange }: { value: string; options: SelectOption[]; onChange: (id: string) => void }) {
+export function Select({ value, options: opts, onChange, triggerLabel, minMenuWidth }: {
+  value: string; options: SelectOption[]; onChange: (id: string) => void; triggerLabel?: string; minMenuWidth?: number;
+}) {
   const cur = opts.find((o) => o.id === value) ?? opts[0];
   const btn = useRef<HTMLButtonElement>(null);
   const tap = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -15,7 +17,9 @@ export function Select({ value, options: opts, onChange }: { value: string; opti
     if (!r) return;
     const h = Math.min(opts.length * 44 + 12, 320);
     const up = r.bottom + 6 + h > innerHeight - 12 && r.top - 6 - h > 12;
-    setMenu({ x: r.left, y: up ? r.top - 6 - h : r.bottom + 6, w: r.width, up });
+    const w = minMenuWidth === undefined ? r.width : Math.min(innerWidth - 16, Math.max(r.width, minMenuWidth));
+    const x = minMenuWidth === undefined ? r.left : Math.max(8, Math.min(r.left, innerWidth - w - 8));
+    setMenu({ x, y: up ? r.top - 6 - h : r.bottom + 6, w, up });
   };
   useEffect(() => {
     if (!menu) return;
@@ -51,16 +55,18 @@ export function Select({ value, options: opts, onChange }: { value: string; opti
         aria-expanded={!!menu}
         onClick={() => (menu ? setMenu(null) : open())}
       >
-        <span>{cur.label}</span>
+        <span>{triggerLabel ?? cur.label}</span>
       </button>
       <Icon name="chevron-down" size={18} />
       {menu &&
         createPortal(
           <>
-            <div className="popover-backdrop select-backdrop" onClick={() => setMenu(null)} />
+            <div className="popover-backdrop select-backdrop" data-labeled-trigger={triggerLabel ? '' : undefined} onClick={() => setMenu(null)} />
             <div
               className={'select-menu' + (menu.up ? ' up' : '')}
+              data-labeled-trigger={triggerLabel ? '' : undefined}
               role="listbox"
+              aria-label={triggerLabel}
               style={{ left: menu.x, top: menu.y, width: menu.w }}
               // A finger that scrolled the list instead of tapping selects nothing.
               onPointerDown={(e) => (tap.current = { x: e.clientX, y: e.clientY, moved: false })}

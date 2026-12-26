@@ -1,8 +1,9 @@
-import { usernameMenuProps } from './userMenu';
+import { ServerAvatarPhoto } from '../servers/ServerImages';
+import { CopyUsername } from './userMenu';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useUser } from '../../shared/api';
 import { Icon } from '../../shared/icons';
-import { EVERYONE_ROLE_NAME, handleOf, nameColor, serverBackground, type Server, type Status } from '../../shared/model';
+import { EVERYONE_ROLE_NAME, nameColor, serverBackground, type Server, type Status } from '../../shared/model';
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { Modal } from '../../shared/ui/Modal';
 import { ZoomAvatar } from '../chat/Photos';
@@ -272,8 +273,10 @@ export function MemberCard({
       </ZoomAvatar>
       <div className="mc-identity">
         {nicknameRow}
-        <span className="mc-handle">
-          {profile?.displayName || name} · <span {...usernameMenuProps(name, app.notify)}>{handleOf(name)}</span>
+        <span className="mc-handle mc-handle-row">
+          <span className="mc-handle-name">{profile?.displayName || name}</span>
+          <span aria-hidden="true">·</span>
+          <CopyUsername name={name} notify={app.notify} />
         </span>
       </div>
       {sheet && extras && !full && !me && (
@@ -302,6 +305,7 @@ export function MemberCard({
               <div className="mc-server">
                 <span className="mc-server-ico" style={{ background: serverIcon && serverBackground(serverIcon) }}>
                   {!serverIcon?.avatar && serverIcon?.short}
+                  <ServerAvatarPhoto server={serverIcon} />
                 </span>
                 <span>
                   <b>{serverName}</b>
@@ -378,6 +382,11 @@ export function MemberCard({
           <div className="sheet-handle" aria-label={expanded ? t('Свернуть') : t('Развернуть')} role="button">
             <span className="sheet-grab" aria-hidden="true" />
           </div>
+        )}
+        {sheet && me && (
+          <button type="button" className="pm-close pm-edit" aria-label={t('Редактировать профиль')} title={t('Редактировать профиль')} onClick={onProfile}>
+            <Icon name="pencil" size={18} />
+          </button>
         )}
         <Banner name={name} />
         {staged ? (

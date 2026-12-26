@@ -8,7 +8,6 @@ import { presenceLine } from '../../features/account/status';
 import { ChatBody } from '../../features/chat/ChatBody';
 import { ChatMoreButton } from '../../features/chat/ChatMore';
 import { ChatInfo, openChatSearch } from '../../features/chat/ChatInfo';
-import { serverMuteKey, useMuted } from '../../features/notifications/mute';
 import { TypingLine } from '../../features/chat/TypingLine';
 import { chatUnread, UnreadBadge } from '../../features/chat/unread';
 import { MemberCard } from '../../features/members/MemberCard';
@@ -16,11 +15,11 @@ import { MemberRow } from '../../features/members/MemberRow';
 import { EDIT_PROFILE_EVENT, openProfile } from '../../features/profile/profile';
 import { ChannelList } from '../../features/servers/ChannelList';
 import { Rail } from '../../features/servers/Rail';
-import { LeaveServerButton, ServerSettingsBody } from '../../features/settings/ServerSettings';
-import { ServerPrivacyLock } from '../../features/servers/ServerCard';
+import { ServerSettingsBody } from '../../features/settings/ServerSettings';
+import { ServerHeader } from '../../features/servers/ServerHeader';
 import { SettingsScreen } from '../../features/settings/SettingsScreen';
 import { UserSettingsBody } from '../../features/settings/UserSettings';
-import { canOpenServerSection, isServerSection, isUserSection, SERVER_NAV, USER_NAV, serverSectionTitle, userNavOf, userSectionTitle, type ServerSection, type UserSection } from '../../features/settings/nav';
+import { canOpenServerSection, isServerSection, isUserSection, serverSettingsNav, USER_NAV, serverSectionTitle, userNavOf, userSectionTitle, type ServerSection, type UserSection } from '../../features/settings/nav';
 import { VoiceStage } from '../../features/voice/VoiceStage';
 import { Elapsed, VoiceStatus } from '../../features/voice/VoiceStatus';
 import { Icon, StrikeIcon, type IconName } from '../../shared/icons';
@@ -66,7 +65,6 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
   }, [canViewVoiceChat, voiceChat]);
   /** Chat info dropdown: under the main title, or (side) under the voice channel's side chat title. */
   const [info, setInfo] = useState<{ side: boolean } | null>(null);
-  const serverMuted = useMuted(serverMuteKey(app.server.id));
   // Before paint, so the chat never shows the previous channel's messages under the new title.
   useLayoutEffect(() => {
     if (channel) app.pickChannel(channel);
@@ -108,7 +106,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
     overlay?.kind === 'user'
       ? paths.settings(overlay.section)
       : overlay?.kind === 'server'
-        ? paths.serverSettings(sid, overlay.section)
+        ? paths.serverSettings(sid, overlay.section === 'overview-edit' ? 'overview' : overlay.section)
         : home
           ? paths.chats()
           : paths.channel(sid, channel.id, channel.kind === 'voice' && voiceChat);
@@ -128,10 +126,16 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
     const srv = app.serverById(r.sid);
     if (!srv) return;
     app.setServerId(srv.id as ServerId);
-    const ch = srv.channels.find((c) => c.id === r.cid);
-    setChannelId(ch?.id ?? null);
-    setVoiceChat(r.sub === 'chat' && ch?.kind === 'voice');
-    if (r.sub === 'settings') setOverlay({ kind: 'server', section: isServerSection(r.section) ? r.section : 'overview' });
+    if (r.sub !== 'settings' || srv.id !== app.server.id) {
+      const ch = srv.channels.find((c) => c.id === r.cid);
+      setChannelId(ch?.id ?? null);
+      setVoiceChat(r.sub === 'chat' && ch?.kind === 'voice');
+    }
+    if (r.sub === 'settings') {
+      const section = isServerSection(r.section) && canOpenServerSection(r.section, srv, app.me.id)
+        ? r.section : serverSettingsNav(srv, app.me.id)[0]?.id;
+      if (section) setOverlay({ kind: 'server', section });
+    }
   }, false, true);
 
   if (overlay?.kind === 'user') {
@@ -156,20 +160,22 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
       </SettingsScreen>
     );
   }
-  if (overlay?.kind === 'server') {
+  const serverNav = serverSettingsNav(app.server, app.me.id);
+  const settingsSection = overlay?.kind === 'server' ? overlay.section : undefined;
+  if (settingsSection) {
+    const selectSection = (section: ServerSection) => setOverlay({ kind: 'server', section });
     return (
       <SettingsScreen
-        title={serverSectionTitle(overlay.section)}
+        title={serverSectionTitle(settingsSection)}
         overline={app.server.name}
-        nav={SERVER_NAV.filter(({ id }) => canOpenServerSection(id, app.server, app.me.id))}
-        section={overlay.section}
-        active={overlay.section === 'overview-edit' ? 'overview' : overlay.section}
-        footer={app.server.ownerId !== app.me.id ? <LeaveServerButton key={app.server.id} app={app} /> : undefined}
-        onSection={(s) => setOverlay({ kind: 'server', section: s })}
+        nav={serverNav}
+        section={settingsSection}
+        active={settingsSection === 'overview-edit' ? 'overview' : settingsSection}
+        onSection={selectSection}
         onClose={closeOverlay}
         closing={closing}
       >
-        <ServerSettingsBody app={app} section={overlay.section} onSection={(section) => setOverlay({ kind: 'server', section })} />
+        <ServerSettingsBody app={app} section={settingsSection} onSection={selectSection} />
       </SettingsScreen>
     );
   }
@@ -192,7 +198,13 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
 
   return (
     <div className={'app' + (app.glassChat ? ' glass-chat' : '') + (app.glassVoice ? ' glass-voice' : '') + (fromSettings ? ' from-settings' : '')}>
-      <Rail app={app} home={home} onHome={() => setHome(true)} onCreateServer={onCreateServer} onServer={(id: ServerId) => {
+      <Rail app={app} home={home} onHome={() => setHome(true)} onCreateServer={onCreateServer} onInvites={(id) => {
+        setHome(false);
+        app.setServerId(id);
+        setChannelId(null);
+        setVoiceChat(false);
+        setOverlay({ kind: 'server', section: 'invites' });
+      }} onServer={(id: ServerId) => {
           setHome(false);
           app.setServerId(id);
           // Opening a server goes to the text channel last opened there, or straight to voice if we are in its voice channel.
@@ -208,30 +220,15 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
             <div className="sidebar-scroll direct-sidebar"><DirectChatList app={app} /></div>
           </>
         ) : (
-          <>
-            <div className="sidebar-head">
-              <div className="grow srv-name">
-                {app.server.private && <ServerPrivacyLock size={18} />}
-                <span className="srv-name-text">{app.server.name}</span>
-                {serverMuted && <span className="srv-muted" title={t('Уведомления выключены')}><Icon name="bell-off" size={17} /></span>}
-              </div>
-              <button
-                type="button"
-                className="icon-btn srv-arrow"
-                title={t('Настройки сервера')}
-                aria-label={t('Настройки сервера')}
-                onClick={() => setOverlay({ kind: 'server', section: 'overview' })}
-              >
-                <Icon name="chevron-down" size={18} />
-              </button>
-            </div>
-            <div className="sidebar-scroll">
-              <ChannelList app={app} active={channel.id} onOpen={openChannel} onUser={(name, row) => {
-                const r = row.getBoundingClientRect();
-                setCard({ name, x: r.right + 12, y: r.top });
-              }} />
-            </div>
-          </>
+          <ChannelList key={app.server.id} app={app} active={channel.id} onOpen={openChannel}
+            header={<ServerHeader app={app}
+              onOpen={() => setInfo(null)}
+              onSettings={serverNav.length ? () => setOverlay({ kind: 'server', section: serverNav[0].id }) : undefined}
+              onInvites={() => setOverlay({ kind: 'server', section: 'invites' })} />}
+            onUser={(name, row) => {
+              const r = row.getBoundingClientRect();
+              setCard({ name, x: r.right + 12, y: r.top });
+            }} />
         )}
         <VoiceStatus peer={call?.peer}
           app={app}
@@ -250,7 +247,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
       ) : (
         <main className={'main glass' + (isVoice ? ' main-voice' : '')}>
           <div className="main-head">
-            <TitleButton icon={isVoice ? 'voice' : channel.welcome ? 'user-plus' : 'chats'} open={info?.side === false} disabled={isVoice || !!channel.welcome} onClick={() => setInfo(info ? null : { side: false })}>
+            <TitleButton icon={isVoice ? 'voice' : channel.welcome ? 'chat-join' : 'chats'} open={info?.side === false} disabled={isVoice || !!channel.welcome} onClick={() => setInfo(info ? null : { side: false })}>
               <div className="title">{channel.name}</div>
               <div className="sub">
                 {isVoice ? (

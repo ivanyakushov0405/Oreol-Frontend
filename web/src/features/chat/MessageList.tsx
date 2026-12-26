@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { haptic } from '../../shared/haptic';
 import { Icon } from '../../shared/icons';
 import { firstPhotoUrl, handleOf, isCallMessage, isUnreadMessage, type Attachment, type ChatMessage } from '../../shared/model';
-import { MemberJoined, WelcomeMessage } from './WelcomeMessage';
+import { ServerMembershipMessage, WelcomeMessage } from './WelcomeMessage';
 import { Avatar } from '../../shared/ui/Avatar';
 import { Nick, ServerNamesContext, useDisplayName } from '../members/Nick';
 import { userMenuProps } from '../members/userMenu';
@@ -17,6 +17,8 @@ import { invitePreviewPath } from '../servers/inviteLink';
 import { firstLink, LONG_PRESS_MS, mentionsMe, withMentions } from './mentions';
 import { FileList, PhotoGrid, PhotoViewer, photosWidth } from './Photos';
 import { dateFormat, lang, t } from '../../shared/i18n';
+import { flyMessageBubble, MESSAGE_FLIGHT_MAX_AGE, type MessageFlightSource } from './messageFlight';
+import { measureGroupAvatars, placeGroupAvatars, type GroupAvatar } from './groupAvatars';
 
 const timeFmt = dateFormat({ hour: '2-digit', minute: '2-digit' });
 const dayFmt = dateFormat({ day: 'numeric', month: 'long' });
@@ -101,7 +103,7 @@ export interface MessageActions {
 }
 
 // lang is passed only so the memoized list re-renders on a language switch
-type ListProps = { direct?: boolean; preview?: boolean; messages: ChatMessage[]; me: string; empty: ReactNode; historyIntro?: ReactNode; room?: string; lang?: string; sent?: { room: string }; onResult?: (id: ChatMessage['id']) => void; searchQuery?: string } & MessageActions;
+type ListProps = { direct?: boolean; preview?: boolean; messages: ChatMessage[]; me: string; empty: ReactNode; historyIntro?: ReactNode; room?: string; lang?: string; sent?: { room: string }; messageFlights?: Map<string, MessageFlightSource>; onResult?: (id: ChatMessage['id']) => void; searchQuery?: string } & MessageActions;
 
 /**
  * Messages rendered at once and added per step when scrolled to the top. The rest of loaded history stays
@@ -264,10 +266,13 @@ function MessageListImpl({
   olderError,
   onOlder,
   sent,
+  messageFlights,
   onResult,
   searchQuery,
 }: ListProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const activeFlights = useRef<{ scrollTop: number; cancel: (() => void)[] }>();
+  useLayoutEffect(() => () => activeFlights.current?.cancel.forEach((cancel) => cancel()), [room]);
   const { colors: roleColors } = useContext(ServerNamesContext);
   // Rendered window of loaded history, from id floor to id ceil (null: up to the newest).
   // Every insertion into a long list made the browser restyle the whole page and scrolling stuttered on phones.
@@ -463,7 +468,8 @@ function MessageListImpl({
   const rest = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight);
   // Layout offsets ignore the transforms used by message and screen animations.
   const gradient = useRef<{ bubble: HTMLElement; top: number; height: number; by: number }[]>([]);
-  const paintGrad = (el: HTMLElement, measure = false) => {
+  const groupAvatars = useRef<{ edge: number; items: GroupAvatar[] }>({ edge: Infinity, items: [] });
+  const paintMessageDetails = (el: HTMLElement, measure = false) => {
     if (screenMoving(el)) return;
     const h = el.clientHeight;
     const scroll = el.scrollTop;
@@ -475,6 +481,13 @@ function MessageListImpl({
         by: NaN,
       }));
       if (el.style.getPropertyValue('--vh') !== h + 'px') el.style.setProperty('--vh', h + 'px');
+      const composer = el.parentElement?.querySelector<HTMLElement>(':scope > form.composer');
+      if (composer && !direct && !preview) {
+        groupAvatars.current = { edge: composer.offsetTop - el.offsetTop - 4, items: measureGroupAvatars(el) };
+      } else if (groupAvatars.current.items.length) {
+        placeGroupAvatars(groupAvatars.current.items, Infinity);
+        groupAvatars.current = { edge: Infinity, items: [] };
+      }
     }
     for (const row of gradient.current) {
       // Outside the viewport keep the nearest stop, including the tail. Only visible bubbles move along the gradient.
@@ -485,6 +498,7 @@ function MessageListImpl({
       if (!measure || style.getPropertyValue('--by') !== String(by)) style.setProperty('--by', String(by));
       row.by = by;
     }
+    placeGroupAvatars(groupAvatars.current.items, scroll + groupAvatars.current.edge);
   };
   const sizeHead = (el: HTMLElement) => {
     if (preview) return;
@@ -785,13 +799,37 @@ function MessageListImpl({
     } else if (el && centering.current === room) centerNew(el);
     else if (el && holding.current === room) toSpot(el);
     if (el && stick.current) el.scrollTop = rest(el);
-    if (el && wasStuck && was && prevLast && last > prevLast && placed.current === room && riseNew(el, el.scrollHeight - was.h, prevLast)) {
+    if (el) paintMessageDetails(el, true);
+    const flyingRows = new Set<HTMLElement>();
+    if (el && last > prevLast) {
+      activeFlights.current?.cancel.forEach((cancel) => cancel());
+      activeFlights.current = undefined;
+      if (messageFlights?.size && !screenMoving(el)) {
+        const cancel: (() => void)[] = [];
+        for (const message of messages) {
+          if (!message.clientSendId) continue;
+          const source = messageFlights.get(message.clientSendId);
+          if (!source) continue;
+          messageFlights.delete(message.clientSendId);
+          if (performance.now() - source.at > MESSAGE_FLIGHT_MAX_AGE) continue;
+          const row = el.querySelector<HTMLElement>(`:scope > [data-mid="${CSS.escape(String(message.id))}"]`);
+          const text = row?.querySelector<HTMLElement>(':scope > .bubble > .text');
+          if (!row || !text) continue;
+          const stop = flyMessageBubble(source, text);
+          if (stop) {
+            flyingRows.add(row);
+            cancel.push(stop);
+          }
+        }
+        if (cancel.length) activeFlights.current = { scrollTop: el.scrollTop, cancel };
+      }
+    }
+    if (el && wasStuck && was && prevLast && last > prevLast && placed.current === room && riseNew(el, el.scrollHeight - was.h, prevLast, flyingRows)) {
       // rows measured mid-flight sit below the edge: check what is read once they land
       window.setTimeout(report, 450);
     }
     if (el) prevTop.current = { id: first, h: el.scrollHeight };
     report();
-    if (el) paintGrad(el, true);
     // Also once the row window is ready: a list mounted with messages already loaded (a chat reopened on the phone)
     // gets it a render later, and without this its first screen was never placed and nothing was marked read.
   }, [messages, !!cur, sent, room, ready]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -824,7 +862,7 @@ function MessageListImpl({
       else if (centering.current === roomRef.current) centerNew(el);
       if (stick.current) el.scrollTop = rest(el);
       report();
-      paintGrad(el, true);
+      paintMessageDetails(el, true);
       if (prevTop.current) prevTop.current.h = el.scrollHeight;
     };
     const pin = () => {
@@ -1167,8 +1205,8 @@ function MessageListImpl({
         press={m.leaving ? undefined : pressProps(m)} />);
       return;
     }
-    if (m.sys === 'member-joined') {
-      items.push(<MemberJoined key={m.id} message={m} />);
+    if (m.sys === 'member-joined' || m.sys === 'member-left') {
+      items.push(<ServerMembershipMessage key={m.id} message={m} />);
       return;
     }
     if (m.sys === 'server-welcome' && m.serverAuthor) {
@@ -1213,6 +1251,7 @@ function MessageListImpl({
       return;
     }
     const mine = m.user === me;
+    const continues = joins(i + 1);
     const replyRoleColor = !mine && !reply?.deleted && reply?.user ? roleColors.get(reply.user) : undefined;
     const link = m.content ? firstLink(m.content) : null;
     const isSel = !!selected?.has(String(m.id));
@@ -1231,7 +1270,7 @@ function MessageListImpl({
     ) : null;
     items.push(
       <div
-        className={'msg' + (joins(i) ? ' g-cont' : '') + (joins(i + 1) ? ' g-more' : '') + (m.leaving ? ' msg-out' : '') + (mine ? ' mine' : '') + (selecting ? ' selecting' : '') + (isSel ? ' selected' : '') + (!direct && !mine && mentionsMe(m.content, myTag) ? ' mention-me' : '')}
+        className={'msg' + (joins(i) ? ' g-cont' : '') + (continues ? ' g-more' : '') + (m.leaving ? ' msg-out' : '') + (mine ? ' mine' : '') + (selecting ? ' selecting' : '') + (isSel ? ' selected' : '') + (!direct && !mine && mentionsMe(m.content, myTag) ? ' mention-me' : '')}
         key={m.id}
         data-mid={m.id}
         data-pin={m.pinned ? '' : undefined}
@@ -1252,11 +1291,11 @@ function MessageListImpl({
             <Icon name="reply" size={20} />
           </span>
         )}
-        {!mine && !direct && (
-          <span className="msg-ava" {...userMenuProps(m.user, direct)} onClick={(e) => (e.stopPropagation(), !selecting && openProfile(m.user, { inChat: true, direct }))}>
+        {!mine && !direct && (continues ? <span className="msg-ava-space" aria-hidden="true" /> : (
+          <span className="msg-ava" data-group-avatar {...userMenuProps(m.user, direct)} onClick={(e) => (e.stopPropagation(), !selecting && openProfile(m.user, { inChat: true, direct }))}>
             <Avatar name={m.user} size={34} />
           </span>
-        )}
+        ))}
         <div
           className={'bubble' + (media.length ? ' has-photos' : '')}
           style={media.length ? { width: photosWidth(media) + 10 } : undefined}
@@ -1359,6 +1398,7 @@ function MessageListImpl({
     <div
       className="chat-scroll"
       ref={ref}
+      data-placeholder={!messages.length && !intro ? '' : undefined}
       // hidden while the saved spot is not loaded yet, instead of showing another part of the chat first
       data-wait={placed.current !== room && spots.has(room) ? '' : undefined}
       onTouchStart={() => void ((motion.current.touch = true), (centering.current = holding.current = null))}
@@ -1369,6 +1409,10 @@ function MessageListImpl({
       onTouchCancel={() => void (motion.current.touch = false)}
       onScroll={(e) => {
         const el = e.currentTarget;
+        if (activeFlights.current && Math.abs(el.scrollTop - activeFlights.current.scrollTop) > 1) {
+          activeFlights.current.cancel.forEach((cancel) => cancel());
+          activeFlights.current = undefined;
+        }
         if (screenMoving(el) || el.matches('.direct-call-half[data-resizing] + .chat .chat-scroll')) return;
         dayAwake();
         const mo = motion.current;
@@ -1398,7 +1442,7 @@ function MessageListImpl({
         if (prevTop.current) prevTop.current.h = el.scrollHeight;
         cancelPress();
         report();
-        paintGrad(el);
+        paintMessageDetails(el);
         saveSpot();
       }}
     >
@@ -1452,10 +1496,11 @@ function MessageListImpl({
  * A message arrived while the feed sits at the bottom: the rows on screen slide up by the added height instead of
  * jumping, and the new ones rise from under the composer. Transform only, so glass bubbles keep their blur.
  */
-function riseNew(el: HTMLElement, grow: number, after: number) {
+function riseNew(el: HTMLElement, grow: number, after: number, flyingRows: ReadonlySet<HTMLElement>) {
   if (grow <= 0 || grow > el.clientHeight) return false;
   const box = el.getBoundingClientRect();
   for (const row of el.children as HTMLCollectionOf<HTMLElement>) {
+    if (flyingRows.has(row)) continue;
     const r = row.getBoundingClientRect();
     if (r.bottom < box.top - grow || r.top > box.bottom || !r.height) continue;
     const fresh = Number(row.dataset.mid) > after;

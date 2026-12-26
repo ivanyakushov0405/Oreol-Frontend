@@ -214,6 +214,7 @@ async def server_create(data: ServerCreate):
         server = create_server_data(conn, sid, name, str(data.gradient), data.private,
                                     owner_id=owner_id, auto_join=data.auto_join)
         result = admin_server_json(conn, server)
+    await hub.broadcast_presence()
     return {"server": result}
 
 
@@ -263,6 +264,7 @@ async def add_member(server_id: str, target: UserTarget):
         added = add_server_member(conn, server["id"], user["id"])
         result = admin_server_json(conn, server)
     if added:
+        await hub.broadcast_presence()
         await publish_welcome(added)
         await hub.send_members(server["id"], {"type": "server", "server": result})
     return {"ok": True, "added": bool(added), "user_id": user["id"], "username": user["username"], "server_id": server["id"]}
@@ -290,6 +292,7 @@ async def server_remove_member(server_id: str, username: str):
     await close_member_connections(user["username"], [channel["room"] for channel in channels])
     if removed:
         await hub.send_members(server_id, {"type": "server-member-removed", "serverId": server_id, "username": user["username"]})
+        await hub.broadcast_presence()
     if result is not None:
         await hub.send_members(server_id, {"type": "server", "server": result})
     voice_disconnected = await disconnect_voice_participant(user["username"], [channel["lk_room"] for channel in channels if channel["lk_room"]])
@@ -305,6 +308,8 @@ async def change_owner(server_id: str, target: UserTarget | None):
         ids = add_server_member(conn, server_id, owner_id) if owner_id is not None else None
         conn.execute("UPDATE servers SET owner_id = ? WHERE id = ?", (owner_id, server_id))
         server = admin_server_json(conn, find_server(conn, server_id))
+    if ids:
+        await hub.broadcast_presence()
     await publish_welcome(ids)
     await hub.send_members(server_id, {"type": "server", "server": server})
     return {"ok": True, "server": server}

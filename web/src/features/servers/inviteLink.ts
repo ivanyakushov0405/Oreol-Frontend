@@ -36,10 +36,27 @@ export function loadInvitePreview(path: string) {
   if (cached && cached.until > now && (!expiresAt || Date.parse(expiresAt) > now)) return cached.result;
   const result = api<ServerInvitePreview>(path, { priority: 'high' });
   const entry: PreviewEntry = { until: now + 20_000, result, preview: cachedInvitePreview(path), failure: cached?.failure };
+  if (!entry.preview) {
+    void result.then((preview) => {
+      if (preview.card.private) return;
+      entry.preview = preview;
+      previews.set(path, entry);
+      if (previews.size > 100) previews.delete(previews.keys().next().value!);
+      savePreview(path, preview, 60_000);
+    }, () => undefined);
+    return result;
+  }
   previews.set(path, entry);
   if (previews.size > 100) previews.delete(previews.keys().next().value!);
   void result.then(
     (preview) => {
+      if (preview.card.private) {
+        if (previews.get(path) === entry) {
+          previews.delete(path);
+          savePreview(path, null, 0);
+        }
+        return;
+      }
       entry.preview = preview;
       entry.failure = undefined;
       if (previews.get(path) === entry) savePreview(path, preview, 60_000);
@@ -61,8 +78,6 @@ export function invitePreviewPath(url: string) {
   try {
     const parsed = new URL(url);
     if (parsed.origin !== location.origin) return null;
-    const token = /^\/invite\/([A-Za-z0-9_-]{12}(?:[A-Za-z0-9_-]{20})?)\/?$/.exec(parsed.pathname)?.[1];
-    if (token) return `/api/invites/${token}`;
     const serverId = /^\/servers\/([a-f0-9]{24})\/?$/.exec(parsed.pathname)?.[1];
     return serverId ? `/api/servers/${serverId}/join` : null;
   } catch {

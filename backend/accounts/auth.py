@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -76,6 +77,8 @@ def public_user(row) -> dict:
         "bio": row["bio"],
         "avatar": upload_url("avatars", row["avatar"]),
         "banner": upload_url("banners", row["banner"]),
+        "avatarFraming": json.loads(row["avatar_framing"]) if row["avatar_framing"] else None,
+        "bannerFraming": json.loads(row["banner_framing"]) if row["banner_framing"] else None,
         "createdAt": to_iso(row["created_at"]),
         "lastSeen": to_iso(row["last_seen"]),
     }

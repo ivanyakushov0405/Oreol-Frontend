@@ -91,7 +91,7 @@ export function bindKeyboardViewport() {
       return;
     }
 
-    if (editing) keyboardDialog = field.closest('.dialog');
+    if (editing) keyboardDialog = field.closest('.dialog, .profile-form-dialog');
     if (chatKeyboard) {
       // Wait out sharp, transient changes to the keyboard edge itself.
       const contraction = appliedChatBottom === undefined ? bottom < baseline * .5 : bottom < appliedChatBottom - 64;

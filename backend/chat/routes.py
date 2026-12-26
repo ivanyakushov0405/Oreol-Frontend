@@ -9,11 +9,10 @@ from fastapi.responses import JSONResponse
 from backend.media.attachments import MAX_PHOTOS, att_json, drop_attachments, purge_s3_keys
 from backend.accounts.auth import SESSION_COOKIE, current_user, same_origin, unauthorized, user_by_token
 from backend.core.database import db, direct_chat_blocked, member_chat, welcome_room
-from backend.servers.invites import INVITE_TOKEN_RE
 from backend.chat.messages import (
     MAX_REACTIONS_PER_USER,
     MSG_COLS,
-    REACTIONS,
+    REACTION_EMOJI,
     as_ids,
     chat_conn,
     get_history_v2,
@@ -95,8 +94,17 @@ async def api_ws(websocket: WebSocket, room: str):
                         room, user, content, reply_to[0] if reply_to else None, owner_id=uid, attachment_ids=photos
                     )
                     if msg:
-                        await hub.send(room, {"type": "message", "message": msg})
-                        await hub.nudge_unread(room, msg)
+                        payload = {"type": "message", "message": msg}
+                        send_id = data.get("clientSendId")
+                        if isinstance(send_id, str) and 0 < len(send_id) <= 64:
+                            await hub.send(room, payload, skip=websocket)
+                            try:
+                                await websocket.send_json({**payload, "clientSendId": send_id})
+                            finally:
+                                await hub.nudge_unread(room, msg)
+                        else:
+                            await hub.send(room, payload)
+                            await hub.nudge_unread(room, msg)
             elif kind == "edit":
                 content = clean_text(str(data.get("content", ""))).strip()[:MAX_MESSAGE_LEN]
                 found = get_message(as_ids(data.get("id"))[0]) if as_ids(data.get("id")) else None
@@ -112,9 +120,12 @@ async def api_ws(websocket: WebSocket, room: str):
                     if room.startswith("dm-"):
                         await hub.nudge_unread(room)
             elif kind == "react":
-                emoji = str(data.get("emoji", ""))
-                found = get_message(as_ids(data.get("id"))[0]) if as_ids(data.get("id")) else None
-                if emoji in REACTIONS and found and found[0]["room"] == room and not found[0]["sys"]:
+                emoji = data.get("emoji")
+                if not isinstance(emoji, str) or emoji not in REACTION_EMOJI:
+                    continue
+                ids = as_ids(data.get("id"))
+                found = get_message(ids[0]) if ids else None
+                if found and found[0]["room"] == room and not found[0]["sys"]:
                     mid = found[0]["id"]
                     conn = chat_conn()
                     had = conn.execute(
@@ -226,7 +237,7 @@ async def api_ws(websocket: WebSocket, room: str):
                     if last and mark_read(uid, room, last):
                         await hub.send(room, {"type": "read", "user": user, "id": last})
                         if room.startswith("dm-"):
-                            await hub.nudge_unread(room)
+                            await hub.send_direct(room, {"type": "read", "user": user, "id": last})
             elif kind == "typing":
                 if room.startswith("dm-"):
                     conn = db()
@@ -280,16 +291,18 @@ async def unread_counts(request: Request):
     tag = handle_of(me)
     conn = chat_conn()
     for r in rooms:
+        floor = join_floor_in(conn, row["id"], r["room"])
         unread = conn.execute(
-            "SELECT content, sys, welcome_data FROM messages WHERE room = ? AND (sys IS NULL OR sys IN ('pin', 'member-joined', 'server-welcome')) AND username != ? "
+            "SELECT content, sys, welcome_data FROM messages WHERE room = ? "
+            "AND (sys IS NULL OR sys IN ('pin', 'member-joined', 'member-left', 'server-welcome')) AND username != ? "
             "AND id > COALESCE((SELECT last_id FROM chat_reads WHERE user_id = ? AND room = ?), ?) "
             "AND id NOT IN (SELECT message_id FROM message_hidden WHERE user_id = ?)",
-            (r["room"], me, row["id"], r["room"], join_floor_in(conn, row["id"], r["room"]), row["id"]),
+            (r["room"], me, row["id"], r["room"], floor, row["id"]),
         ).fetchall()
         n = len(unread)
         at = 0
         for u in unread:
-            if u["sys"] == "member-joined":
+            if u["sys"] in ("member-joined", "member-left"):
                 continue
             parts = json.loads(u["welcome_data"] or "{}").get("parts")
             mentioned = mentions_tag(u["content"] or "", tag) if parts is None else any(
@@ -301,7 +314,12 @@ async def unread_counts(request: Request):
         cur = out.setdefault(r["server_id"], {"count": 0, "mentions": 0})
         cur["count"] += n
         cur["mentions"] += at
-        per_room[r["room"]] = {"count": n, "mentions": at}
+        latest = conn.execute(
+            "SELECT id FROM messages WHERE room = ? AND id > ? AND (sys IS NULL OR sys = 'server-welcome') "
+            "AND id NOT IN (SELECT message_id FROM message_hidden WHERE user_id = ?) ORDER BY id DESC LIMIT 1",
+            (r["room"], floor, row["id"]),
+        ).fetchone()
+        per_room[r["room"]] = {"count": n, "mentions": at, "lastMessageId": latest["id"] if latest else 0}
     conn.close()
     # Rooms let the channel list show its badges before the channel's socket delivers history.
     return {"servers": out, "rooms": per_room}
@@ -383,10 +401,8 @@ async def chat_media(room: str, kind: str, request: Request, before: int | None 
                 url = u if u.lower().startswith("http") else "https://" + u
                 try:
                     parsed = urllib.parse.urlsplit(url)
-                    token = parsed.path.removeprefix("/invite/").removesuffix("/")
-                    invite = parsed.netloc.lower() == request.url.netloc.lower() and (
-                        (parsed.path.startswith("/invite/") and INVITE_TOKEN_RE.fullmatch(token))
-                        or re.fullmatch(r"/servers/[a-f0-9]{24}/?", parsed.path)
+                    invite = parsed.netloc.lower() == request.url.netloc.lower() and bool(
+                        re.fullmatch(r"/servers/[a-f0-9]{24}/?", parsed.path)
                     )
                 except ValueError:
                     invite = False
@@ -447,7 +463,7 @@ async def chat_read(room: str, request: Request):
     if changed:
         await hub.send(room, {"type": "read", "user": row["username"], "id": last})
         if room.startswith("dm-"):
-            await hub.nudge_unread(room)
+            await hub.send_direct(room, {"type": "read", "user": row["username"], "id": last})
     # changed tells the client its socket lost the mark, so it should reconnect
     return {"ok": True, "changed": changed}
 

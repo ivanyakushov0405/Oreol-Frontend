@@ -3,7 +3,7 @@ import { api } from '../../shared/api';
 import { UNREAD_CHANGED } from '../chat/useChat';
 
 export type ServerUnread = Record<string, { count: number; mentions: number }>;
-export type UnreadSummary = { servers: ServerUnread; rooms: ServerUnread };
+export type UnreadSummary = { servers: ServerUnread; rooms: Record<string, ServerUnread[string] & { lastMessageId?: number }> };
 
 const EMPTY: UnreadSummary = { servers: {}, rooms: {} };
 const keyOf = (user: string) => `oreol.unread.${user}`;

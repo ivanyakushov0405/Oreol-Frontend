@@ -1,3 +1,4 @@
+import json
 import re
 from contextlib import closing
 
@@ -24,6 +25,7 @@ from backend.accounts.auth import (
     session_token,
     set_session_cookie,
     unauthorized,
+    upload_url,
     user_by_token,
 )
 from backend.chat.presence import publish_welcome
@@ -31,7 +33,7 @@ from backend.core.database import db, join_auto_servers
 from backend.core.http import json_body
 from backend.chat.messages import delete_room_data
 from backend.chat.presence import hub
-from backend.accounts.profile_images import delete_image, remove_upload, save_image
+from backend.accounts.profile_images import delete_image, image_framing, remove_upload, save_image
 from backend.core.text import MAX_NAME_LEN, clean_text, to_iso
 
 router = APIRouter()
@@ -141,12 +143,32 @@ async def profile_update(request: Request):
     if "bio" in data:
         fields.append("bio = ?")
         values.append(clean_text(str(data["bio"])).strip()[:MAX_BIO_LEN])
-    conn = db()
-    if fields:
-        conn.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", (*values, row["id"]))
-        conn.commit()
-    fresh = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
-    conn.close()
+    images = (
+        ("avatar", "Некорректное кадрирование аватара", "Аватар изменился. Откройте редактор заново."),
+        ("banner", "Некорректное кадрирование баннера", "Баннер изменился. Откройте редактор заново."),
+    )
+    framing_updates = []
+    for image, invalid, stale in images:
+        key = f"{image}Framing"
+        if key not in data:
+            continue
+        framing = image_framing(data[key])
+        if framing is None:
+            return JSONResponse({"error": invalid}, status_code=400)
+        framing_updates.append((image, stale))
+        fields.append(f"{image}_framing = ?")
+        values.append(json.dumps(framing))
+    with closing(db()) as conn, conn:
+        if framing_updates:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute("SELECT avatar, banner FROM users WHERE id = ?", (row["id"],)).fetchone()
+            for image, stale in framing_updates:
+                source = upload_url(f"{image}s", current[image]) if current else None
+                if source is None or data.get(f"{image}Source") != source:
+                    return JSONResponse({"error": stale}, status_code=409)
+        if fields:
+            conn.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", (*values, row["id"]))
+        fresh = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
     await hub.broadcast_all({"type": "profile", "user": public_user(fresh)})
     return {"user": me_user(fresh)}
 
@@ -273,6 +295,10 @@ async def account_delete(request: Request):
     conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM server_members WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM server_members_opt_out WHERE user_id = ?", (row["id"],))
+    conn.execute(
+        "DELETE FROM server_personal_invites WHERE user_id = ? OR server_id IN (SELECT id FROM servers WHERE owner_id = ?)",
+        (row["id"], row["id"]),
+    )
     conn.execute("UPDATE servers SET owner_id = NULL WHERE owner_id = ?", (row["id"],))
     orphans = drop_attachments(
         conn,
@@ -283,8 +309,17 @@ async def account_delete(request: Request):
     conn.execute("DELETE FROM message_reactions WHERE username = ?", (row["username"],))
     conn.execute("DELETE FROM chat_reads WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM message_hidden WHERE user_id = ?", (row["id"],))
-    conn.execute("DELETE FROM user_friends WHERE user_id = ? OR friend_id = ?", (row["id"], row["id"]))
-    conn.execute("DELETE FROM user_blocks WHERE user_id = ? OR blocked_id = ?", (row["id"], row["id"]))
+    uid = row["id"]
+    affected = set()
+    for table, first, second in (
+        ("user_friends", "user_id", "friend_id"),
+        ("friend_requests", "sender_id", "recipient_id"),
+        ("user_blocks", "user_id", "blocked_id"),
+    ):
+        for pair in conn.execute(
+            f"DELETE FROM {table} WHERE ? IN ({first}, {second}) RETURNING {first}, {second}", (uid,),
+        ):
+            affected.add(pair[1] if pair[0] == uid else pair[0])
     direct_rooms = conn.execute(
         "DELETE FROM direct_chats WHERE ? IN (first_id, second_id) RETURNING room", (row["id"],),
     ).fetchall()
@@ -297,8 +332,10 @@ async def account_delete(request: Request):
     remove_upload("avatars", row["avatar"])
     remove_upload("banners", row["banner"])
     purge_s3_keys(orphans)
+    await hub.send_direct_users({"type": "friends"}, *affected)
     await hub.broadcast_presence()
     return {"ok": True}
+
 
 @router.get("/api/friends")
 def friends_list(request: Request):
@@ -306,55 +343,101 @@ def friends_list(request: Request):
     if not user:
         return unauthorized()
     with closing(db()) as conn:
-        rows = conn.execute(
-            "SELECT u.* FROM user_friends f JOIN users u ON u.id = f.friend_id "
-            "WHERE f.user_id = ? ORDER BY u.display_name COLLATE NOCASE, u.username",
-            (user["id"],),
-        ).fetchall()
-        return {"friends": [public_user(row) for row in rows]}
+        conn.execute("BEGIN")
+        return {
+            key: [public_user(row) for row in conn.execute(
+                f"SELECT u.* FROM {table} JOIN users u ON u.id = {peer} "
+                f"WHERE {owner} = ? ORDER BY u.display_name COLLATE NOCASE, u.username",
+                (user["id"],),
+            )]
+            for key, table, owner, peer in (
+                ("friends", "user_friends", "user_id", "friend_id"),
+                ("incoming", "friend_requests", "recipient_id", "sender_id"),
+                ("outgoing", "friend_requests", "sender_id", "recipient_id"),
+                ("blocked", "user_blocks", "user_id", "blocked_id"),
+            )
+        }
 
 
 @router.post("/api/friends")
-async def add_friend(request: Request):
+async def send_friend_request(request: Request):
     user = current_user(request)
     if not user:
         return unauthorized()
     username = (await json_body(request)).get("username")
     if not isinstance(username, str) or not username or len(username) > MAX_NAME_LEN:
         return JSONResponse({"error": "Пользователь не найден"}, status_code=404)
-    conn = db()
-    try:
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            friend = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-            if not friend:
-                return JSONResponse({"error": "Пользователь не найден"}, status_code=404)
-            if friend["id"] == user["id"]:
-                return JSONResponse({"error": "Нельзя добавить себя в друзья"}, status_code=400)
-            added = conn.execute(
-                "INSERT OR IGNORE INTO user_friends (user_id, friend_id) VALUES (?, ?)",
-                (user["id"], friend["id"]),
-            ).rowcount
-        return {"added": bool(added), "friend": public_user(friend)}
-    finally:
-        conn.close()
+    uid = user["id"]
+    with closing(db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        peer = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        if not peer:
+            return JSONResponse({"error": "Пользователь не найден"}, status_code=404)
+        pid = peer["id"]
+        if uid == pid:
+            return JSONResponse({"error": "Нельзя добавить себя в друзья"}, status_code=400)
+        if conn.execute(
+            "SELECT 1 FROM user_blocks WHERE (user_id, blocked_id) IN ((?, ?), (?, ?))",
+            (uid, pid, pid, uid),
+        ).fetchone():
+            return JSONResponse({"error": "Нельзя отправить запрос в друзья"}, status_code=403)
+        if conn.execute("SELECT 1 FROM user_friends WHERE (user_id, friend_id) = (?, ?)", (uid, pid)).fetchone():
+            return {"status": "friend"}
+        if conn.execute("SELECT 1 FROM friend_requests WHERE (sender_id, recipient_id) = (?, ?)", (pid, uid)).fetchone():
+            return {"status": "incoming"}
+        sent = conn.execute("INSERT OR IGNORE INTO friend_requests VALUES (?, ?)", (uid, pid)).rowcount
+    if sent:
+        await hub.send_direct_users({"type": "friends"}, uid, pid)
+    return {"status": "outgoing"}
 
 
-@router.delete("/api/friends/{username}")
-def remove_friend(username: str, request: Request):
+@router.put("/api/friends/requests/{username}")
+@router.delete("/api/friends/requests/{username}")
+async def change_friend_request(username: str, request: Request, outgoing: bool = False):
     user = current_user(request)
     if not user:
         return unauthorized()
-    conn = db()
-    try:
-        with conn:
-            removed = conn.execute(
-                "DELETE FROM user_friends WHERE user_id = ? AND friend_id = (SELECT id FROM users WHERE username = ?)",
-                (user["id"], username),
+    uid = user["id"]
+    accept = request.method == "PUT"
+    with closing(db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        peer = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        if not peer:
+            return JSONResponse({"error": "Запрос в друзья не найден"}, status_code=404)
+        pid = peer["id"]
+        if accept:
+            changed = conn.execute("DELETE FROM friend_requests WHERE (sender_id, recipient_id) = (?, ?)", (pid, uid)).rowcount
+            if not changed:
+                return JSONResponse({"error": "Запрос в друзья не найден"}, status_code=404)
+            conn.executemany("INSERT OR IGNORE INTO user_friends VALUES (?, ?)", ((uid, pid), (pid, uid)))
+        else:
+            changed = conn.execute(
+                "DELETE FROM friend_requests WHERE (sender_id, recipient_id) = (?, ?)",
+                (uid, pid) if outgoing else (pid, uid),
             ).rowcount
-        return {"removed": bool(removed)}
-    finally:
-        conn.close()
+    if changed:
+        await hub.send_direct_users({"type": "friends"}, uid, pid)
+    return {"ok": True}
+
+
+@router.delete("/api/friends/{username}")
+async def remove_friend(username: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return unauthorized()
+    uid = user["id"]
+    with closing(db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        peer = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        if not peer:
+            return {"removed": False}
+        pid = peer["id"]
+        removed = conn.execute(
+            "DELETE FROM user_friends WHERE (user_id, friend_id) IN ((?, ?), (?, ?))", (uid, pid, pid, uid),
+        ).rowcount
+    if removed:
+        await hub.send_direct_users({"type": "friends"}, uid, pid)
+    return {"removed": bool(removed)}
 
 
 @router.put("/api/status")

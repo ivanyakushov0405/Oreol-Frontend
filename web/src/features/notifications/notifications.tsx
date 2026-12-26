@@ -1,3 +1,4 @@
+import { ServerAvatarPhoto } from '../servers/ServerImages';
 import { useEffect, useRef, useState } from 'react';
 import { useDirectChats } from '../chat/DirectChats';
 import { paths } from '../../app/router';
@@ -103,10 +104,12 @@ export function MessageAlerts({ app }: { app: AppState }) {
       playSound(mention ? 'mention' : 'message');
       const where = channel && server
         ? (channel.kind === 'voice' ? t('Чат «{0}»', { 0: channel.name }) : `#${channel.name}`) + ' · ' + server.name
-        : welcomeAuthor ? '#' + (welcomeAuthor.channelName || t('Добро пожаловать')) + ' · ' + welcomeAuthor.name : t('Личные сообщения');
+        : welcomeAuthor ? '#' + (welcomeAuthor.channelName || t('Новые участники')) + ' · ' + welcomeAuthor.name : t('Личные сообщения');
       const path = channel && server ? paths.channel(server.id, channel.id, channel.kind === 'voice') : welcomeAuthor ? paths.channel(welcomeAuthor.id!, welcomeAuthor.channelId!) : paths.chats();
       const pinned = m.reply && 'content' in m.reply ? (m.reply.content || '').trim() : '';
-      const text = m.sys === 'member-joined' ? t('{0} вступил(а) на сервер', { 0: m.content }) : m.sys === 'pin' ? t('Закрепил(а): {0}', { 0: pinned || t('сообщение') }) : previewText(m).trim() || t('Вложение');
+      const text = m.sys === 'member-joined' ? t('{0} вступил(а) на сервер', { 0: m.content })
+        : m.sys === 'member-left' ? t('{0} покинул(а) сервер', { 0: m.content })
+          : m.sys === 'pin' ? t('Закрепил(а): {0}', { 0: pinned || t('сообщение') }) : previewText(m).trim() || t('Вложение');
       const photo = m.sys === 'pin' ? (m.reply && 'photo' in m.reply ? m.reply.photo : null) : firstPhotoUrl(m.attachments);
       titleAlert(`${m.serverAuthor?.name ?? displayNameOf(m.user)}: ${text}`);
       setAlerts((a) =>
@@ -158,7 +161,7 @@ function AlertCard({ al, onOpen, onClose }: { al: Alert; onOpen: () => void; onC
       onMouseLeave={() => (hover.current = false)}
       onAnimationEnd={(e) => e.animationName === 'msg-alert-out' && onClose()}
     >
-      {al.serverAuthor ? <span className="avatar" style={{ width: 36, height: 36, background: serverBackground(al.serverAuthor) }}>{!al.serverAuthor.avatar && al.serverAuthor.short}</span> : <Avatar name={al.user} size={36} />}
+      {al.serverAuthor ? <span className="avatar" style={{ width: 36, height: 36, background: serverBackground(al.serverAuthor) }}>{!al.serverAuthor.avatar && al.serverAuthor.short}<ServerAvatarPhoto server={al.serverAuthor} /></span> : <Avatar name={al.user} size={36} />}
       <div className="msg-alert-body">
         <div className="msg-alert-top">
           <b>

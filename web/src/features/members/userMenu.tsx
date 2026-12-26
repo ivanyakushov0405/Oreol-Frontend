@@ -1,4 +1,4 @@
-import { FriendMenuItem, useDirectChats } from '../chat/DirectChats';
+import { BlockMenuItem, FriendMenuItem, useDirectChats } from '../chat/DirectChats';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { AppState } from '../../app/useAppState';
@@ -22,36 +22,64 @@ const set = (v: Open) => {
 export function openUserMenu(name: string, x: number, y: number, compact?: boolean, inChat?: boolean, direct?: boolean) {
   set({ name, x, y, compact, inChat, direct });
 }
-async function copyUsername(name: string, notify: AppState['notify']) {
-  try {
-    await navigator.clipboard.writeText(handleOf(name));
-    notify(t('Скопировано'), 'success');
-  } catch {
-    notify(t('Не удалось скопировать'), 'error');
-  }
-}
+export function CopyUsername({ name, notify, menuItem = false, floatingFeedback = false }: {
+  name: string; notify: AppState['notify']; menuItem?: boolean; floatingFeedback?: boolean;
+}) {
+  const [copied, setCopied] = useState<{ name: string }>();
+  const done = copied?.name === name;
+  const label = done ? t('Скопировано') : t('Копировать юзернейм');
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(undefined), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
 
-export const usernameMenuProps = (name: string, notify: AppState['notify']) => ({
-  className: 'copy-username',
-  role: 'button',
-  tabIndex: 0,
-  title: t('Копировать юзернейм'),
-  onClick: (event: React.MouseEvent) => {
-    event.stopPropagation();
-    void copyUsername(name, notify);
-  },
-  onKeyDown: (event: React.KeyboardEvent) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (!event.repeat) void copyUsername(name, notify);
-  },
-  onContextMenu: (event: React.MouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    set({ name, x: event.clientX, y: event.clientY, copyOnly: true });
-  },
-});
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(handleOf(name));
+      setCopied({ name });
+    } catch {
+      notify(t('Не удалось скопировать'), 'error');
+    }
+  };
+  const props = {
+    'aria-label': label,
+    'data-copied': done || undefined,
+    onClick: (event: React.MouseEvent) => {
+      event.stopPropagation();
+      void copy();
+    },
+  };
+  const faces = <>
+    <span className="invite-copy-face" aria-hidden="true">
+      {menuItem && <Icon name="copy" size={18} />}<span>{menuItem ? t('Копировать') : handleOf(name)}</span>
+    </span>
+    {!floatingFeedback && <span className="invite-copy-face invite-copy-done" aria-hidden="true">
+      <Icon name="check" className="invite-action-check" size={menuItem ? 18 : 14} /><span>{t('Скопировано')}</span>
+    </span>}
+  </>;
+  return <>
+    {menuItem ? <button {...props} type="button" role="menuitem" className="msg-menu-item invite-copy username-copy-item">{faces}</button>
+      : <span {...props} className={'copy-username' + (floatingFeedback ? ' username-copy-anchor' : ' invite-copy')} role="button" tabIndex={0} title={done ? undefined : label}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) void copy();
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          set({ name, x: event.clientX, y: event.clientY, copyOnly: true });
+        }}>
+          {faces}
+          {floatingFeedback && done && <span className="username-copy-tip" aria-hidden="true">
+            <Icon name="check" className="invite-action-check" size={14} />{label}
+          </span>}
+        </span>}
+    <span className="sr-only" role="status">{done ? label : ''}</span>
+  </>;
+}
 export const userMenuProps = (name: string, direct?: boolean) => ({
   onContextMenu: (e: React.MouseEvent) => {
     e.preventDefault();
@@ -130,9 +158,7 @@ function UserMenu({
     <>
       <div className="msg-menu-backdrop" onClick={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
       <div ref={ref} className="msg-menu user-menu" role="menu" style={{ left: pos.left, top: pos.top, transformOrigin: pos.origin }}>
-        {copyOnly ? item('copy', t('Копировать'), () => {
-          void copyUsername(name, app.notify);
-        }) : <>
+        {copyOnly ? <CopyUsername name={name} notify={app.notify} menuItem /> : <>
           {!compact && (
             <div className="um-head">
               <Avatar name={name} size={32} />
@@ -140,7 +166,7 @@ function UserMenu({
                 <b>
                   <DisplayName name={name} global={direct} />
                 </b>
-                <span {...usernameMenuProps(name, app.notify)}>{handleOf(name)}</span>
+                <CopyUsername name={name} notify={app.notify} />
               </span>
             </div>
           )}
@@ -166,7 +192,10 @@ function UserMenu({
             </label>
           )}
           {!self && !direct && (inChat || compact) && item('at', t('Упомянуть'), () => window.dispatchEvent(new CustomEvent(MENTION_EVENT, { detail: name })))}
-          {!self && compact && <FriendMenuItem key={name} app={app} peer={name} close={onClose} desktop />}
+          {!self && compact && <>
+            <FriendMenuItem key={name} app={app} peer={name} close={onClose} desktop />
+            <BlockMenuItem key={'block-' + name} app={app} peer={name} close={onClose} desktop />
+          </>}
           {!self && !compact && item('chats', t('Написать сообщение'), () => void open(name).catch((err: Error) => app.notify(err.message, 'error')))}
           {!self && !compact && item('phone', t('Позвонить'), () => void startCall(name))}
         </>}

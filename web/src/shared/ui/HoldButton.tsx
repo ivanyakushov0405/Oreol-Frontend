@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 
+const FULL_PROGRESS_MS = 100;
+
 /**
  * A button for irreversible actions: it fires only after being held for `ms`, filling from the left meanwhile.
  * Released early, the fill runs back. A quick click shows a hint to hold instead.
@@ -26,39 +28,60 @@ export function HoldButton({
   const [done, setDone] = useState(false);
   const threshold = Math.min(100, ms / 2);
   const pressed = useRef<string | null>(null);
+  const pressedAt = useRef(0);
   const startTimer = useRef(0);
-  const finishTimer = useRef(0);
   const hintTimer = useRef(0);
   const button = useRef<HTMLButtonElement>(null);
   const progress = useRef(0);
+  const finishing = useRef(false);
+  const action = useRef(onDone);
+  action.current = onDone;
   useLayoutEffect(() => {
     const el = button.current;
     if (!el) return;
+    const active = holding && !done && !disabled;
     const from = progress.current;
-    const to = holding || done ? 1 : 0;
-    const duration = done ? 0 : holding ? ms - threshold : 550;
-    const start = performance.now();
+    const to = active || done ? 1 : 0;
+    const duration = done ? 0 : active ? ms - threshold : 550;
+    const start = active ? pressedAt.current + threshold : performance.now();
     let frame = 0;
     const draw = (now: number) => {
-      const elapsed = duration ? Math.min(1, (now - start) / duration) : 1;
-      const fraction = holding || done ? elapsed : 1 - (1 - elapsed) ** 3;
+      const elapsed = duration ? Math.max(0, Math.min(1, (now - start) / duration)) : 1;
+      const fraction = active || done ? elapsed : 1 - (1 - elapsed) ** 3;
       progress.current = from + (to - from) * fraction;
-      el.style.setProperty('--hold-progress', `${progress.current * 100}%`);
-      if (elapsed < 1 && from !== to) frame = requestAnimationFrame(draw);
+      el.style.setProperty('--hold-progress', String(progress.current));
+      if (elapsed < 1) {
+        if (active || from !== to) frame = requestAnimationFrame(draw);
+      } else if (active && pressed.current !== null) {
+        pressed.current = null;
+        finishing.current = true;
+        // Leave the full fill visible before the action can remove the button.
+        const complete = (time: number) => {
+          if (time - now < FULL_PROGRESS_MS) {
+            frame = requestAnimationFrame(complete);
+            return;
+          }
+          setHolding(false);
+          setDone(true);
+          action.current();
+        };
+        frame = requestAnimationFrame(complete);
+      }
     };
-    draw(start);
-    return () => cancelAnimationFrame(frame);
-  }, [holding, done, ms, threshold]);
+    draw(performance.now());
+    return () => {
+      cancelAnimationFrame(frame);
+      finishing.current = false;
+    };
+  }, [holding, done, disabled, ms, threshold]);
   const cancel = () => {
     pressed.current = null;
     window.clearTimeout(startTimer.current);
-    window.clearTimeout(finishTimer.current);
     setHolding(false);
     setHint(false);
   };
   useEffect(() => () => {
     window.clearTimeout(startTimer.current);
-    window.clearTimeout(finishTimer.current);
     window.clearTimeout(hintTimer.current);
   }, []);
   useEffect(() => {
@@ -66,19 +89,15 @@ export function HoldButton({
     else setDone(false);
   }, [disabled]);
   const start = (source: string) => {
-    if (disabled || done || pressed.current !== null) return;
+    if (disabled || done || pressed.current !== null || finishing.current) return;
     pressed.current = source;
+    pressedAt.current = performance.now();
     window.clearTimeout(hintTimer.current);
     startTimer.current = window.setTimeout(() => {
       startTimer.current = 0;
       setHint(false);
       setHolding(true);
     }, threshold);
-    finishTimer.current = window.setTimeout(() => {
-      cancel();
-      setDone(true);
-      onDone();
-    }, ms);
   };
   const release = (source: string) => {
     if (pressed.current !== source) return;
@@ -129,6 +148,7 @@ export function HoldButton({
       onBlur={cancel}
       onContextMenu={(e) => e.preventDefault()}
     >
+      <span className="hold-fill" aria-hidden="true" />
       <span className="hold-label">{label}</span>
     </button>
   );

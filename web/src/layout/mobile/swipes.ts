@@ -9,6 +9,8 @@ import { directRowOwnsSwipe } from '../../features/chat/directRowSwipe';
  */
 interface Opts {
   onPeek: (on: boolean) => void;
+  onServerList?: () => void;
+  onServerDrag: (progress: number | null) => void;
   canTab: (dir: -1 | 1) => boolean;
   onTab: (dir: -1 | 1) => void;
 }
@@ -68,7 +70,7 @@ const shift = (list: Iterable<HTMLElement>, v: string | null, tr = 'none') => {
     else (n.style.setProperty('transform', v, 'important'), n.style.setProperty('transition', tr, 'important'));
   }
 };
-const SKIP = 'input, textarea, select, [contenteditable], .composer-photos, .ci-full:not([data-edge]), .tabbar, .m-call, .m-call-pill, .direct-call-divider, .member-card, .popover-backdrop, .msg-menu, .m-menu, .dialog, .role-grip';
+const SKIP = 'input, textarea, select, [contenteditable], .composer-photos, .emoji-picker, .ci-full:not([data-edge]), .tabbar, .m-call, .m-call-pill, .direct-call-divider, .member-card, .popover-backdrop, .msg-menu, .m-menu, .dialog, .role-grip';
 
 export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
   const o = useRef(opts);
@@ -79,7 +81,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
     /** What a move writes to, found once when the gesture starts: queries (some with :has) and rect reads on every move cost frames. */
     type Parts = { w: number; head: HTMLElement | null; accountHeads: HTMLElement[]; under: HTMLElement[]; boxes: HTMLElement[]; cards: HTMLElement[]; body: HTMLElement[]; panels: HTMLElement[]; voiceItems: VoiceReveal[] };
     /** trail: recent finger positions (x, time) for the speed at release. */
-    type S = { id: number; x: number; y: number; t: number; kind: 'back' | 'tab'; node: HTMLElement; active: boolean; dx: number; parts?: Parts; trail: [number, number][] };
+    type S = { id: number; x: number; y: number; t: number; kind: 'back' | 'tab'; serverList?: boolean; node: HTMLElement; active: boolean; dx: number; parts?: Parts; trail: [number, number][] };
     let s: S | null = null;
     let swallowClick = false;
     let swipeFrame: number | null = null;
@@ -136,7 +138,9 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
      */
     const bodyUnder = (): HTMLElement[] => {
       const under = slideUnder();
-      if (!under || under.matches('.m-settings') || topSlide()?.matches('.m-full-info')) return [];
+      const top = topSlide();
+      if (!under || under.matches('.m-settings') || top?.matches('.m-full-info')) return [];
+      if (top?.matches('[data-account-edit]') && under.matches('.m-members, .m-full-chat')) return [under];
       return [...under.querySelectorAll<HTMLElement>(':scope > :not(.m-head)')];
     };
     /**
@@ -151,10 +155,11 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         cancelAnimationFrame(swipeFrame);
         swipeFrame = null;
       }
-      for (const n of el.querySelectorAll<HTMLElement>(':scope > .m-slide, :scope > .m-slide > .m-head, :scope > .m-under, .m-voice-chat')) {
+      for (const n of el.querySelectorAll<HTMLElement>(':scope > .m-slide, :scope > .m-slide > .m-head, :scope > .m-under, .m-voice-chat, .m-servers .srv-stack')) {
         n.style.removeProperty('transform');
         n.style.removeProperty('transition');
         n.style.removeProperty('--account-header-swipe');
+        if (n.matches('.m-full')) n.style.removeProperty('opacity');
         delete n.dataset.swiping;
       }
       fade(el.querySelectorAll<HTMLElement>(UNDER), null);
@@ -190,6 +195,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         const was = s;
         s = null;
         if (was.active) {
+          if (was.serverList) o.current.onServerDrag(null);
           resetAll();
           o.current.onPeek(false);
         }
@@ -205,9 +211,14 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
       }
       const screen = t.closest<HTMLElement>('.m-stage > .m-under:not(.tabbar)');
       if (!screen || screen.parentElement !== el) return;
-      s = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, kind: 'tab', node: screen, active: false, dx: 0, trail: [] };
+      const serverList = !!o.current.onServerList && !!t.closest('.m-servers .srv-stack > .sidebar');
+      s = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, kind: 'tab', serverList, node: screen, active: false, dx: 0, trail: [] };
     };
 
+    const toServerList = (gesture: S, dir: -1 | 1) => dir === -1 && gesture.serverList ? o.current.onServerList : undefined;
+
+    let serverProgress = 0;
+    let serverFrameTime = 0;
     const paintSwipe = (gesture: S) => {
       const P = gesture.parts!;
       const w = P.w;
@@ -235,16 +246,37 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         fade(P.body, p);
         revealVoice(P.voiceItems, x);
       } else {
-        const k = o.current.canTab(x < 0 ? 1 : -1) ? 0.12 : 0.05;
+        if (gesture.serverList) {
+          // A flick can span the whole screen between pointer events. Keep the visual
+          // position separate from the real distance used to decide whether to go back.
+          const now = performance.now();
+          const step = Math.min(32, now - serverFrameTime) / 200;
+          serverFrameTime = now;
+          const target = Math.min(1, x / w);
+          serverProgress = Math.max(serverProgress - step, Math.min(target, serverProgress + step));
+          o.current.onServerDrag(serverProgress);
+          if (serverProgress !== target) schedulePaint(gesture);
+          return;
+        }
+        const dir = x < 0 ? 1 : -1;
+        const k = o.current.canTab(dir) ? 0.12 : 0.05;
         gesture.node.style.transform = `translateX(${x * k}px)`;
         // Fade the panels themselves: opacity on the whole screen would cut the glass off from its backdrop.
         fade(P.panels, 1 - Math.min(0.35, (Math.abs(x) / w) * 0.5));
       }
     };
 
+    const schedulePaint = (gesture: S) => {
+      if (swipeFrame !== null) return;
+      swipeFrame = requestAnimationFrame(() => {
+        swipeFrame = null;
+        if (s === gesture) paintSwipe(gesture);
+      });
+    };
+
     const move = (e: PointerEvent) => {
       if (!s || e.pointerId !== s.id) return;
-      if (!s.active && (document.documentElement.classList.contains('ch-grabbing') || el.querySelector('[data-rail-dragging]'))) {
+      if (!s.active && (document.documentElement.classList.contains('ch-grabbing') || el.querySelector('[data-rail-dragging], [data-server-lifted], [data-server-folding]'))) {
         s = null;
         return;
       }
@@ -267,11 +299,12 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
         }
         if (s.kind === 'back') {
           const voiceChat = s.node.matches('.m-voice-chat');
-          if (!voiceChat) o.current.onPeek(true);
-          else {
+          if (voiceChat) {
             voiceBackground = document.createElement('div');
             voiceBackground.className = 'm-voice-swipe-bg';
             s.node.parentElement?.prepend(voiceBackground);
+          } else if (!slideUnder()) {
+            o.current.onPeek(true);
           }
           el.dataset.swipe = 'back';
           s.node.dataset.swiping = '';
@@ -298,27 +331,27 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
             panels: [],
             voiceItems,
           };
+          if (s.node.matches('[data-account-edit]')) fade(s.parts.body.filter((node) => node.matches('.m-full')), 0);
           // The upper screen frosts what lies under it, so the cards show whole and blurred, as under the chat.
           wipe(s.parts.cards, Infinity);
         } else {
           el.dataset.swipe = 'tab';
+          if (dx <= 0) s.serverList = false;
+          if (s.serverList) {
+            serverProgress = 0;
+            serverFrameTime = performance.now();
+          }
           s.parts = { w: el.clientWidth || 1, head: null, accountHeads: [], under: [], boxes: [], cards: [], body: [], panels: [...s.node.querySelectorAll<HTMLElement>(PANELS)], voiceItems: [] };
         }
       }
       e.preventDefault();
       let x = e.clientX - s.x;
-      if (s.kind === 'back') x = Math.max(0, x);
+      if (s.kind === 'back' || s.serverList) x = Math.max(0, x);
       s.trail.push([x, e.timeStamp]);
       if (s.trail.length > 8) s.trail.shift();
       if (x === s.dx) return;
       s.dx = x;
-      if (swipeFrame === null) {
-        const gesture = s;
-        swipeFrame = requestAnimationFrame(() => {
-          swipeFrame = null;
-          if (s === gesture) paintSwipe(gesture);
-        });
-      }
+      schedulePaint(s);
     };
 
     const finish = (e: PointerEvent, cancelled: boolean) => {
@@ -329,7 +362,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
       if (swipeFrame !== null) {
         cancelAnimationFrame(swipeFrame);
         swipeFrame = null;
-        paintSwipe(cur);
+        if (!cur.serverList) paintSwipe(cur);
       }
       const swallow = () => {
         swallowClick = true;
@@ -420,7 +453,7 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
           fade(cards, 0);
           const body = voiceChat ? cur.parts!.body : bodyUnder();
           for (const b of body) b.style.setProperty('transition', 'opacity .26s ease', 'important');
-          fade(body, n.classList.contains('account-over-call') ? 0 : 1);
+          fade(body, n.classList.contains('account-over-call') || body.some((node) => node.matches('.m-full')) ? 0 : 1);
           revealVoice(voiceItems, 0, '.26s cubic-bezier(.2, .8, .2, 1)');
           shift(boxes, 'translateX(-22%)', 'transform .26s cubic-bezier(.2, .8, .2, 1)');
           window.setTimeout(() => {
@@ -446,8 +479,12 @@ export function useStageSwipes(stage: RefObject<HTMLElement>, opts: Opts) {
       delete el.dataset.swipe;
       swallow();
       const dir: -1 | 1 = cur.dx < 0 ? 1 : -1;
-      const go = !cancelled && o.current.canTab(dir) && (Math.abs(cur.dx) > w * 0.25 || (Math.max(Math.abs(v), Math.abs(vEnd)) > 0.38 && Math.abs(cur.dx) > 24));
-      if (go) {
+      const openServerList = toServerList(cur, dir);
+      const go = !cancelled && (openServerList || o.current.canTab(dir)) && (Math.abs(cur.dx) > w * 0.25 || (Math.max(Math.abs(v), Math.abs(vEnd)) > 0.38 && Math.abs(cur.dx) > 24));
+      if (cur.serverList) {
+        if (go) openServerList?.();
+        o.current.onServerDrag(null);
+      } else if (go) {
         n.style.transition = n.style.transform = '';
         fade(n.querySelectorAll<HTMLElement>(PANELS), null);
         o.current.onTab(dir);

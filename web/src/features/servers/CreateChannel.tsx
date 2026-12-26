@@ -194,13 +194,13 @@ function NameField({ kind, value, error, hint, onChange }: { kind: Kind; value: 
     <label className="acc-input">
       <span className="field-label">{t('Название канала')}</span>
       <span className="ch-name-input">
-        <Icon name={kind === 'welcome' ? 'user-plus' : kind === 'voice' ? 'voice' : 'chats'} size={18} />
+        <Icon name={kind === 'welcome' ? 'chat-join' : kind === 'voice' ? 'voice' : 'chats'} size={18} />
         <input
           className="input"
           autoFocus
           value={value}
           maxLength={MAX_CHANNEL_NAME}
-          placeholder={kind === 'voice' ? t('Новый голосовой') : t('новый-канал')}
+          placeholder={kind === 'welcome' ? t('Новые участники') : kind === 'voice' ? t('Новый голосовой') : t('новый-канал')}
           enterKeyHint="done"
           onChange={(e) => onChange(channelName(e.target.value, kind))}
         />
@@ -234,19 +234,21 @@ export function CreateChannelDialog({
   // Switching the kind moves an untouched choice to that kind's base category.
   const [categoryPicked, setCategoryPicked] = useState(initialCategory !== undefined);
   const [name, setName] = useState('');
+  const clean = finalName(name);
+  const useDefaultName = kind === 'welcome' && !name;
+  const canCreate = useDefaultName || !!clean;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = finalName(name);
-    if (!clean || busy) return;
+    if (!canCreate || busy) return;
     setBusy(true);
     setError('');
     try {
-      const r = await api<{ server: Server; channel: Channel }>(channelsPath(server), { method: 'POST', body: { name: clean, kind, category } });
+      const r = await api<{ server: Server; channel: Channel }>(channelsPath(server), { method: 'POST', body: { name: useDefaultName ? undefined : clean, kind, category } });
       applyServer(r.server);
       onClose();
-      onCreated?.(r.channel);
+      onCreated?.(useDefaultName ? { ...r.channel, name: t('Новые участники') } : r.channel);
     } catch (err) {
       setError(failText(err, t('Не удалось создать канал')));
       setBusy(false);
@@ -255,7 +257,7 @@ export function CreateChannelDialog({
   const switchKind = (k: Kind) => {
     setKind(k);
     if (!categoryPicked) setCategory(defaultCategory(server, k));
-    setName((v) => channelName(v || (k === 'welcome' ? t('Добро пожаловать') : ''), k));
+    setName((v) => channelName(v, k));
     setError('');
   };
   return (
@@ -269,7 +271,7 @@ export function CreateChannelDialog({
             <SlidingSelection value={kind} />
             {(['text', 'voice', 'welcome'] as const).filter((k) => k !== 'welcome' || !server.channels.some((c) => c.welcome)).map((k) => (
               <button key={k} type="button" role="radio" aria-checked={kind === k} className={kind === k ? 'on' : ''} onClick={() => switchKind(k)}>
-                <Icon name={k === 'welcome' ? 'user-plus' : k === 'voice' ? 'voice' : 'chats'} size={18} />
+                <Icon name={k === 'welcome' ? 'chat-join' : k === 'voice' ? 'voice' : 'chats'} size={18} />
                 {k === 'welcome' ? t('Вступления') : k === 'voice' ? t('Голосовой') : t('Текстовый')}
               </button>
             ))}
@@ -277,7 +279,7 @@ export function CreateChannelDialog({
           <span className="field-hint ch-kind-hint">
             <span aria-hidden={kind !== 'text'}>{t('Сообщения, фото, видео, файлы и ссылки')}</span>
             <span aria-hidden={kind !== 'voice'}>{t('Звонки с камерой и демонстрацией экрана, у канала есть свой чат')}</span>
-            <span aria-hidden={kind !== 'welcome'}>{t('Сообщения о вступлениях и приветствия от сервера')}</span>
+            <span aria-hidden={kind !== 'welcome'}>{t('Сообщения о вступлениях и выходах, приветствия от сервера')}</span>
           </span>
         </div>
         {server.categories.length > 0 && (
@@ -307,7 +309,7 @@ export function CreateChannelDialog({
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             {t('Отмена')}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={busy || !finalName(name)}>
+          <button type="submit" className="btn btn-primary" disabled={busy || !canCreate}>
             {busy ? t('Создаём…') : t('Создать')}
           </button>
         </div>

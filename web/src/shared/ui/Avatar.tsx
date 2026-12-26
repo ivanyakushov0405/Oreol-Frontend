@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { useUser } from '../api';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { useUser, type ImageFraming } from '../api';
 import { avatarGradient, initials, type Status } from '../model';
 
 function dotStyle(size: number): CSSProperties {
@@ -12,26 +12,39 @@ function dotStyle(size: number): CSSProperties {
 
 /** Avatar images already loaded (true) or broken (false); unknown ones show the letter until they load. */
 const loaded = new Map<string, boolean>();
-function useLoaded(url?: string | null) {
-  const [ok, setOk] = useState(() => (url ? loaded.get(url) === true : false));
-  useEffect(() => {
-    if (!url) return setOk(false);
-    const known = loaded.get(url);
-    if (known !== undefined) return setOk(known);
-    setOk(false);
-    let alive = true;
+const loading = new Map<string, Promise<void>>();
+
+function preloadAvatar(url: string) {
+  const pending = loading.get(url);
+  if (pending) return pending;
+  const request = new Promise<boolean>((resolve) => {
     const img = new Image();
-    img.onload = () => {
-      loaded.set(url, true);
-      if (alive) setOk(true);
-    };
-    img.onerror = () => loaded.set(url, false);
+    img.onload = () => resolve(true);
+    img.onerror = () => resolve(false);
     img.src = url;
+  }).then((ok) => {
+    loaded.set(url, ok);
+    loading.delete(url);
+  });
+  loading.set(url, request);
+  return request;
+}
+
+function useLoaded(url?: string | null) {
+  const [, setRevision] = useState(0);
+  const ready = !!url && loaded.get(url) === true;
+  useEffect(() => {
+    if (!url || ready || loaded.get(url) === false) return;
+    let alive = true;
+    const request = loaded.get(url) ? Promise.resolve() : preloadAvatar(url);
+    void request.then(() => {
+      if (alive) setRevision((value) => value + 1);
+    });
     return () => {
       alive = false;
     };
-  }, [url]);
-  return ok;
+  }, [url, ready]);
+  return ready;
 }
 
 export function Avatar({
@@ -40,18 +53,26 @@ export function Avatar({
   status,
   speaking,
   fallbackAvatar,
+  framing,
+  imageRef,
+  overlay,
 }: {
   name: string;
   size?: number;
   status?: Status;
   speaking?: boolean;
   fallbackAvatar?: string;
+  framing?: ImageFraming;
+  imageRef?: Ref<HTMLImageElement>;
+  overlay?: ReactNode;
 }) {
   const user = useUser(name);
   const url = user ? user.avatar : fallbackAvatar;
   // Until the picture loads, or if it fails, the generated letter on a gradient shows instead of an empty circle.
   const img = useLoaded(url) ? url : null;
-  const background = img ? `center / cover no-repeat url("${img}")` : avatarGradient(name);
+  const imageFraming = framing ?? user?.avatarFraming;
+  const framedImage = img && imageFraming ? <FramedImage src={img} framing={imageFraming} imageRef={imageRef} /> : null;
+  const background = framedImage ? undefined : img ? `center / cover no-repeat url("${img}")` : avatarGradient(name);
   // The status dot pops only when the status changes, not on first show
   // (the class stays after the first change; the dot is re-keyed only on a new status, so re-renders do not replay it).
   const prevStatus = useRef(status);
@@ -72,15 +93,35 @@ export function Avatar({
       }}
       aria-hidden="true"
     >
-      {status ? <span className="avatar-face" style={{ background }}>{!img && initials(name)}</span> : !img && initials(name)}
+      {status || framedImage
+        ? <span className="avatar-face" style={{ background }}>{framedImage ?? (!img && initials(name))}</span>
+        : !img && initials(name)}
+      {overlay}
       {status && <i key={status} className={`status-dot status-${status}` + (statusChanged.current ? ' dot-pop' : '')} />}
     </span>
   );
 }
 
-export function Banner({ name, ...rest }: { name: string } & React.HTMLAttributes<HTMLDivElement>) {
-  const img = useUser(name)?.banner;
-  return <div className={'banner' + (img ? ' has-img' : '')} style={img ? { backgroundImage: `url("${img}")` } : undefined} {...rest} />;
+export const DEFAULT_IMAGE_FRAMING: ImageFraming = { x: 50, y: 50, zoom: 100 };
+
+export function FramedImage({ src, framing: { x, y, zoom }, imageRef }: {
+  src: string; framing: ImageFraming; imageRef?: Ref<HTMLImageElement>;
+}) {
+  const position = `${x}% ${y}%`;
+  return <img ref={imageRef} className="profile-framed-image" src={src} alt="" draggable={false}
+    style={{ objectPosition: position, transformOrigin: position, transform: `scale(${zoom / 100})` }} />;
+}
+
+export function Banner({ name, as: Element = 'div', imageOnly, fallbackBanner, framing, imageRef, className, ...rest }: {
+  name: string; as?: 'div' | 'span'; imageOnly?: boolean; fallbackBanner?: string; framing?: ImageFraming;
+  imageRef?: Ref<HTMLImageElement>;
+} & React.HTMLAttributes<HTMLElement>) {
+  const user = useUser(name);
+  const img = user ? user.banner : fallbackBanner;
+  if (!img && imageOnly) return null;
+  return <Element className={['banner', img && 'has-img', className].filter(Boolean).join(' ')} {...rest}>
+    {img && <FramedImage src={img} framing={framing ?? user?.bannerFraming ?? DEFAULT_IMAGE_FRAMING} imageRef={imageRef} />}
+  </Element>;
 }
 
 const tintCache = new Map<string, string>();

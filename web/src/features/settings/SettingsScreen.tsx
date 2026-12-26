@@ -50,7 +50,7 @@ export function SettingsScreen<T extends string>({
   }
   return (
     <div className={'settings' + (closing ? ' closing' : '')}>
-      <nav className="settings-nav glass">
+      {(nav.length > 0 || footer) && <nav className="settings-nav glass">
         <div className="overline">{overline}</div>
         {nav.map((n, i) => (
           <Fragment key={n.id}>
@@ -74,16 +74,12 @@ export function SettingsScreen<T extends string>({
           </Fragment>
         ))}
         {footer}
-      </nav>
-      <main className={'settings-body glass' + (swap.current ? ' swap' : '')}>
+      </nav>}
+      <main className={'settings-body glass' + (swap.current ? ' swap' : '')} aria-label={title}>
         <div className="settings-head">
-          <h1>{title}</h1>
-          <div className="settings-close">
-            <button type="button" className="settings-x" onClick={onClose} title={t('Закрыть (Esc)')} aria-label={t('Закрыть')}>
-              <Icon name="close" size={20} />
-            </button>
-            <span>ESC</span>
-          </div>
+          <button type="button" className="settings-x" onClick={onClose} title={t('Закрыть')} aria-label={t('Закрыть')}>
+            <Icon name="close" size={20} />
+          </button>
         </div>
         <Fragment key={section}>{children}</Fragment>
       </main>

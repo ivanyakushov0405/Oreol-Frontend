@@ -9,6 +9,7 @@ import { setMuted, useMuted } from '../notifications/mute';
 import { cachedChatHistory, DIRECT_CHAT_CHANGED, UNREAD_CHANGED } from './useChat';
 import { Dialog } from '../../shared/ui/Dialog';
 import { HoldButton } from '../../shared/ui/HoldButton';
+import { ListContextMenu } from '../../shared/ui/ListContextMenu';
 import { Toggle } from '../settings/Toggle';
 import { haptic } from '../../shared/haptic';
 import { LONG_PRESS_MS } from './mentions';
@@ -82,25 +83,23 @@ function ChatPreview({ room, user, glass, open }: { room: string; user: string; 
     const cached = cachedChatHistory(user, room);
     return cached ? { messages: cached.messages.slice(-PREVIEW_PAGE), more: cached.more || cached.messages.length > PREVIEW_PAGE, reads: cached.reads, myRead: cached.myRead } : undefined;
   });
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState(false);
   const active = useRef(true);
-  const fresh = useRef(false);
   const olderBusy = useRef(false);
   const start = useRef<{ x: number; y: number }>();
   const moved = useRef(false);
   useEffect(() => {
     active.current = true;
-    fresh.current = false;
     void api<PreviewHistory>(`/api/chat/${encodeURIComponent(room)}/history?limit=${PREVIEW_PAGE}`).then((data) => {
-      if (active.current) { fresh.current = true; setHistory(data); }
-    }).catch(() => { if (active.current) setFailed(true); });
+      if (active.current) { setHistory(data); setStatus('ready'); }
+    }).catch(() => { if (active.current) setStatus('failed'); });
     return () => { active.current = false; };
   }, [room]);
   const loadOlder = async () => {
     const before = history?.messages[0]?.id;
-    if (!fresh.current || olderBusy.current || !history?.more || before == null) return;
+    if (status !== 'ready' || olderBusy.current || !history?.more || before == null) return;
     olderBusy.current = true;
     setLoadingOlder(true);
     setOlderError(false);
@@ -120,6 +119,7 @@ function ChatPreview({ room, user, glass, open }: { room: string; user: string; 
   const readUpTo = Object.entries(history?.reads ?? {}).reduce((max, [name, id]) => name !== user ? Math.max(max, id) : max, 0);
   const myRead = history?.myRead ?? history?.reads?.[user] ?? history?.floor ?? 0;
   const newAfter = history?.messages.some((message) => !message.sys && message.user !== user && Number(message.id) > myRead) ? myRead || -1 : 0;
+  const empty = !history?.messages.length && status !== 'loading';
   return <div className={'chat room-chat-preview' + (glass ? ' transparent' : '')} role="region" aria-label={t('Открыть чат')} tabIndex={0}
     onPointerDown={(e) => { start.current = { x: e.clientX, y: e.clientY }; moved.current = false; }}
     onPointerMove={(e) => { const p = start.current; if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) moved.current = true; }}
@@ -132,10 +132,11 @@ function ChatPreview({ room, user, glass, open }: { room: string; user: string; 
     }}
     onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); open(); } }}>
     <div className="room-preview-list">
-      <MessageList direct preview messages={history?.messages ?? EMPTY_PREVIEW} me={user} readUpTo={readUpTo}
-        ready={fresh.current || failed} myRead={myRead} newAfter={newAfter}
-        more={history?.more} loadingOlder={loadingOlder} olderError={olderError} onOlder={loadOlder}
-        empty={failed ? t('Не удалось загрузить') : history ? t('Сообщений пока нет. Напишите первым') : <i className="conn-spin" />} />
+      {empty ? <div className="empty-state" role="status">
+        {status === 'failed' ? t('Не удалось загрузить') : <><b>{t('Здесь пока нет сообщений')}</b>{t('Напишите первым')}</>}
+      </div> : <MessageList direct preview messages={history?.messages ?? EMPTY_PREVIEW} me={user} readUpTo={readUpTo}
+        ready={status !== 'loading'} myRead={myRead} newAfter={newAfter}
+        more={history?.more} loadingOlder={loadingOlder} olderError={olderError} onOlder={loadOlder} empty={null} />}
     </div>
   </div>;
 }
@@ -147,28 +148,14 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
   const { room, x, y, joinVoice, pinned } = target;
   const direct = room.startsWith('dm-');
   const muted = useMuted(room);
-  const ref = useRef<HTMLDivElement>(null);
   const focusHost = useRef<HTMLDivElement>(null);
   const shownPreview = preview && !preview.request ? preview : undefined;
+  const desktopPreview = !!target.previewRow;
   const focus = !!target.focusRow && !!shownPreview;
   const armed = useRef(!focus);
   const [choosingScope, setChoosingScope] = useState(!!target.deleteOnly);
   const [both, setBoth] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [pos, setPos] = useState({ left: x, top: y });
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (shownPreview || !element) return;
-    const position = () => {
-      const { offsetWidth: width, offsetHeight: height } = element;
-      setPos({ left: Math.max(6, Math.min(x, innerWidth - width - 6)), top: Math.max(6, Math.min(y, innerHeight - height - 6)) });
-    };
-    position();
-    const observer = new ResizeObserver(position);
-    observer.observe(element);
-    window.addEventListener('resize', position);
-    return () => { observer.disconnect(); window.removeEventListener('resize', position); };
-  }, [x, y, choosingScope, !!shownPreview]);
   useLayoutEffect(() => {
     const row = target.focusRow;
     const host = focusHost.current;
@@ -180,7 +167,7 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
     clone.inert = true;
     host.replaceChildren(clone);
     const destination = host.getBoundingClientRect();
-    const lift = clone.animate([
+    const lift = desktopPreview ? undefined : clone.animate([
       {
         transform: `translate(${rect.left - destination.left}px, ${rect.top - destination.top}px) scale(${rect.width / destination.width || 1}, ${rect.height / destination.height || 1})`,
         easing: 'cubic-bezier(.28,.62,.28,1)',
@@ -191,11 +178,11 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
     delete row.dataset.roomPressing;
     row.style.visibility = 'hidden';
     return () => {
-      lift.cancel();
+      lift?.cancel();
       delete row.dataset.roomPressing;
       row.style.removeProperty('visibility');
     };
-  }, [focus, target.focusRow, choosingScope]);
+  }, [focus, target.focusRow, choosingScope, desktopPreview]);
   useEffect(() => {
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     window.addEventListener('keydown', escape);
@@ -242,7 +229,7 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
     </div>
   </Dialog>;
   const openPreview = () => { if (armed.current && shownPreview) { close(); shownPreview.open(); } };
-  const actions = <div className={'msg-menu' + (shownPreview ? ' focus room-focus-menu' : '')} role="menu" ref={ref} style={shownPreview ? undefined : pos}>
+  const actions = <>
       {joinVoice ? (
         leaveVoice ? item('phone-off', t('Отключиться'), leaveVoice, true) : item('voice', t('Присоединиться'), joinVoice)
       ) : <>
@@ -257,17 +244,18 @@ export function RoomListMenu({ target, close, removed, leaveVoice, onError, prev
         <Icon name="trash" size={18} /><span>{t('Удалить')}</span>
       </button>}
       </>}
-    </div>;
+    </>;
+  if (!shownPreview) return <ListContextMenu x={x} y={y} close={close}>{actions}</ListContextMenu>;
   return createPortal(<>
-    <div className={'msg-menu-backdrop' + (shownPreview ? ' msg-focus' : '') + (focus ? ' room-focus-lift' : '')}
+    <div className={'msg-menu-backdrop msg-focus' + (focus ? ' room-focus-lift' : '')}
       onPointerDown={() => (armed.current = true)} onClick={() => armed.current && close()} onContextMenu={(e) => { e.preventDefault(); if (!focus) close(); }} />
-    {shownPreview ? <div className={'room-focus-stack' + (focus ? ' room-focus-lift' : '')}
+    <div className={'room-focus-stack' + (desktopPreview ? ' room-focus-desktop' : '') + (focus ? ' room-focus-lift' : '')}
       onPointerDownCapture={() => (armed.current = true)} onContextMenu={(e) => e.preventDefault()}>
       <div className="room-focus-card">
         {focus && <div ref={focusHost} className="room-focus-row" aria-hidden="true" />}
         <ChatPreview key={room} room={room} user={shownPreview.user} glass={shownPreview.glass} open={openPreview} />
       </div>
-      {actions}
-    </div> : actions}
+      <div className="msg-menu focus room-focus-menu" role="menu">{actions}</div>
+    </div>
   </>, document.body);
 }

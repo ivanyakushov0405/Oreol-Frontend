@@ -431,7 +431,7 @@ export function ChannelsSettings({ app }: { app: AppState }) {
           ) : (
             <div key={keyOf(it)} className={'list-row ch-row' + (it.ch.category != null ? ' in-cat' : '')} data-drag-row>
               <DragHandle onPointerDown={(e) => drag.onPointerDown(e, i)} />
-              <Icon name={it.ch.welcome ? 'user-plus' : it.ch.kind === 'voice' ? 'voice' : 'chats'} size={18} />
+              <Icon name={it.ch.welcome ? 'chat-join' : it.ch.kind === 'voice' ? 'voice' : 'chats'} size={18} />
               <span className="grow ch-row-name">{it.ch.name}</span>
               <span className="ch-row-kind">{it.ch.welcome ? t('Вступления') : it.ch.base ? t('Основной') : it.ch.kind === 'voice' ? t('Голосовой') : t('Текстовый')}</span>
               <button type="button" className="icon-btn" title={t('Настроить')} aria-label={t('Настроить')} onClick={() => setDialog({ kind: 'rename', channel: it.ch })}>

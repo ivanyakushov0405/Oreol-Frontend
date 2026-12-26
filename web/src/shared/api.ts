@@ -5,12 +5,16 @@ import { clearSavedPreviews } from './previewCache';
 import { clearVideoMedia } from './videoMedia';
 import { loadingPreviewDelay, slowLoadingPreview } from './loadingPreview';
 
+export type ImageFraming = { x: number; y: number; zoom: number };
+
 export interface PublicUser {
   username: string;
   displayName: string;
   bio: string;
   avatar: string | null;
   banner: string | null;
+  avatarFraming?: ImageFraming | null;
+  bannerFraming?: ImageFraming | null;
   createdAt: string | null;
   lastSeen?: string | null;
 }

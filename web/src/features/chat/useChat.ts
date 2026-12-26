@@ -6,7 +6,7 @@ type ServerEvent =
   | { type: 'unread'; room?: string; message?: ChatMessage | null }
   | { type: 'history'; floor?: number; messages: ChatMessage[]; more?: boolean; pinned?: ChatMessage[]; reads?: Record<string, number> }
   | { type: 'read'; user: string; id: number }
-  | { type: 'message'; message: ChatMessage }
+  | { type: 'message'; message: ChatMessage; clientSendId?: string }
   | { type: 'update'; message: ChatMessage }
   | { type: 'reactions'; id: number | string; reactions: ChatMessage['reactions'] }
   | { type: 'deleted'; ids: (number | string)[] }
@@ -174,7 +174,6 @@ export function useChat(room: string | null, user: string) {
           // Never marked anything here: what came before joining the server is not new (the server counts the same way).
           setFloor(ev.reads?.[user] == null ? ev.floor ?? 0 : 0);
         } else if (ev.type === 'read') {
-          if (room.startsWith('dm-')) window.dispatchEvent(new Event(DIRECT_CHAT_CHANGED));
           setReads((r) => (ev.id > (r[ev.user] ?? 0) ? { ...r, [ev.user]: ev.id } : r));
         } else if (ev.type === 'reactions') {
           const set = (list: ChatMessage[]) => list.map((x) => (String(x.id) === String(ev.id) ? { ...x, reactions: ev.reactions } : x));
@@ -214,7 +213,7 @@ export function useChat(room: string | null, user: string) {
         } else if (ev.type === 'forwarded') {
           onForwarded.current?.(ev.to, ev.count);
         } else if (ev.type === 'message') {
-          const nm = ev.message;
+          const nm = typeof ev.clientSendId === 'string' ? { ...ev.message, clientSendId: ev.clientSendId } : ev.message;
           announce(room, nm);
           if (isCallMessage(nm)) return;
           const bump = (list: ChatMessage[]) =>
@@ -324,10 +323,10 @@ export function useChat(room: string | null, user: string) {
   }, []);
 
   const send = useCallback(
-    (content: string, replyTo?: number | string | null, attachments: number[] = []) => {
+    (content: string, replyTo?: number | string | null, attachments: number[] = [], clientSendId?: string) => {
       const text = content.trim();
       if (!text && !attachments.length) return false;
-      return raw({ type: 'message', content: text, reply_to: replyTo ?? null, attachments });
+      return raw({ type: 'message', content: text, reply_to: replyTo ?? null, attachments, clientSendId });
     },
     [raw],
   );

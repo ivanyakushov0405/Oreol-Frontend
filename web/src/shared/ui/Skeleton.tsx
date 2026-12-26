@@ -32,11 +32,11 @@ function SkeletonSidebar({ mobile = false }: { mobile?: boolean }) {
     <aside className="sidebar glass" aria-hidden="true">
       <div className="srv-body">
         <div className="sidebar-head">
-          <div className="grow srv-name">
+          {mobile && <span className="icon-btn server-list-back"><Icon name="back" size={20} /></span>}
+          <div className="srv-name">
             <span className="skel skel-server-name" />
-            <span className="icon-btn srv-arrow"><Icon name="chevron-down" size={18} /></span>
+            <Icon name="chevron-down" className="srv-arrow" size={18} />
           </div>
-          {mobile && <span className="icon-btn srv-members"><Icon name="users" /></span>}
         </div>
         <div className="sidebar-scroll">
           <div className="srv-channels">
@@ -51,30 +51,39 @@ function SkeletonSidebar({ mobile = false }: { mobile?: boolean }) {
   );
 }
 
-export function AppSkeleton({ mobile }: { mobile: boolean }) {
+export function AppSkeleton({ mobile, serverChannels }: { mobile: boolean; serverChannels?: boolean }) {
   if (mobile) {
+    const serverLabel = serverChannels ? 'Серверы' : 'Главная';
     return (
       <div className="m-app skel-mobile" aria-busy="true" aria-label={t('Загружаем…')}>
         <div className="m-stage" aria-hidden="true">
           <div className="m-servers">
-            <h2 className="m-tab-title">{t('Серверы')}</h2>
+            <h2 className="m-tab-title">{t(serverLabel)}</h2>
             <div className="m-servers-row">
-              <div className="rail glass">
+              <div className={'rail glass' + (serverChannels ? '' : ' rail-expanded')}>
+                {!serverChannels && <div className="section-title overline ch-head">
+                  <h3><Icon name="servers" size={20} />{t('Мои сервера')}</h3>
+                  <span className="rail-add"><Icon name="plus" /></span>
+                </div>}
+                {!serverChannels && <div className="direct-search"><Icon name="search" size={17} />{t('Поиск по серверам')}</div>}
                 <div className="rail-scroll">
-                  {SERVER_SLOTS.map((i) => <span key={i} className="server-icon skel" />)}
+                  {SERVER_SLOTS.map((i) => serverChannels ? <span key={i} className="server-icon skel" /> : <div key={i} className="server-list-row">
+                    <span className="server-icon skel" />
+                    <span className="skel skel-line skel-server-name" />
+                  </div>)}
                 </div>
-                <span className="rail-add"><Icon name="plus" /></span>
+                {serverChannels && <span className="rail-add"><Icon name="plus" /></span>}
               </div>
-              <div className="srv-stack">
+              {serverChannels && <div className="srv-stack">
                 <SkeletonSidebar mobile />
-              </div>
+              </div>}
             </div>
           </div>
           <div className="tabbar glass">
             <span className="tab-glider" />
             {TABS.map(({ icon, label }) => <div key={label} className="tab">
-              <span className="tab-ico">{icon ? <Icon name={icon} size={28} /> : <span className="skel skel-tab-avatar" />}</span>
-              {t(label)}
+              <span className="tab-ico">{icon ? <Icon name={icon === 'servers' && !serverChannels ? 'home' : icon} size={28} /> : <span className="skel skel-tab-avatar" />}</span>
+              {t(icon === 'servers' ? serverLabel : label)}
             </div>)}
           </div>
         </div>

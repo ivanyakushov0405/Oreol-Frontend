@@ -336,7 +336,7 @@ export function ChatInfo({
   channel,
   directPeer,
   hideProfileActions,
-  friendAction,
+  peerActions,
   full,
   screen,
   onClose,
@@ -346,7 +346,7 @@ export function ChatInfo({
   channel: Channel;
   directPeer?: string;
   hideProfileActions?: boolean;
-  friendAction?: (close: () => void) => React.ReactNode;
+  peerActions?: (close: () => void) => React.ReactNode;
   /** Phone: a full screen page instead of a dropdown under the title. */
   full?: boolean;
   /** Phone: a screen of its own on the stage that slides in and closes with the back swipe; the classes of its slide state. */
@@ -587,7 +587,7 @@ export function ChatInfo({
         {more && (
           <div className="ci-more glass" role="menu">
             <ChatMoreItems app={app} chat={chat} channel={channel} mobile close={() => setMore(false)} onPinned={close} />
-            {friendAction?.(() => setMore(false))}
+            {peerActions?.(() => setMore(false))}
           </div>
         )}
   </>;
@@ -607,7 +607,7 @@ export function ChatInfo({
             <Icon name="back" size={24} />
           </button>
           <div className="title-pill glass ci-titlecard">
-            {!directPeer && <Icon name={channel.welcome ? 'user-plus' : channel.kind === 'voice' ? 'voice' : 'chats'} size={24} className="title-ico" />}
+            {!directPeer && <Icon name={channel.welcome ? 'chat-join' : channel.kind === 'voice' ? 'voice' : 'chats'} size={24} className="title-ico" />}
             <div style={{ minWidth: 0 }}>
               <div className="t">{directPeer ? t('Профиль') : channel.name}</div>
               {!directPeer && <div className="s">

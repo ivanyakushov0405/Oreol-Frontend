@@ -1,3 +1,4 @@
+import { ServerAvatarPhoto } from '../servers/ServerImages';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { paths } from '../../app/router';
@@ -7,13 +8,16 @@ import { haptic } from '../../shared/haptic';
 import { easeOut } from '../../shared/scroll';
 import { Avatar } from '../../shared/ui/Avatar';
 import { liftPointerDown, springNavigate, springPointerDown } from '../../shared/ui/press';
-import { isUnreadMessage, firstPhotoUrl, previewText, REACTIONS, serverBackground, type Channel, type ChatMessage } from '../../shared/model';
+import { isUnreadMessage, firstPhotoUrl, previewText, serverBackground, type Channel, type ChatMessage } from '../../shared/model';
+import { EmojiPicker } from './EmojiPicker';
+import { quickReactions, rememberEmoji } from './recentEmoji';
 import { DisplayName, useDisplayName } from '../members/Nick';
 import { openProfile } from '../profile/profile';
 import { useOpenChat } from '../notifications/notifications';
 import { Composer, syncComposerHeight } from './Composer';
 import { CHAT_SEARCH, ChatSearchResults, setChatSearchActive } from './ChatInfo';
 import { MessageList } from './MessageList';
+import { captureMessageFlight, MESSAGE_FLIGHT_MAX_AGE, type MessageFlightSource } from './messageFlight';
 import { copyPhoto, prefetchPhoto, savePhoto, touchDevice } from './Photos';
 import { dateFormat, plural, t } from '../../shared/i18n';
 import { firstInvitePath } from './mentions';
@@ -23,6 +27,7 @@ import { useDirectChats } from './DirectChats';
 import { ForwardTargets, type ForwardTarget } from './ForwardTargets';
 
 type Chat = AppState['general'];
+let messageFlightId = 0;
 
 function usePinnedInvite(token: string | null) {
   const [result, setResult] = useState<{ token: string; preview?: ServerInvitePreview; error?: string }>();
@@ -149,13 +154,13 @@ function MessageMenu({
   directRead?: boolean;
   del?: DeleteAsk;
   items: MenuItem[];
-  react?: { mine: string[]; pick: (emoji: string) => void };
+  react?: { mine: string[]; quick: string[]; pick: (emoji: string) => void };
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const fetchedReads = useReads(readsOf?.unread ? undefined : readsOf);
   const reads = readsOf?.unread ? [] : fetchedReads;
-  const [page, setPage] = useState<'main' | 'reads' | 'delete'>('main');
+  const [page, setPage] = useState<'main' | 'reads' | 'delete' | 'reactions'>('main');
   const [width, setWidth] = useState<number | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxH?: number; origin: string }>({ left: x, top: y, origin: 'top left' });
@@ -315,7 +320,7 @@ function MessageMenu({
   }, [focus]);
   /** Window size before the page switch, so the new page grows from it instead of jumping. */
   const before = useRef<DOMRect | null>(null);
-  const go = (to: 'main' | 'reads' | 'delete') => {
+  const go = (to: typeof page) => {
     if (ref.current) {
       before.current = ref.current.getBoundingClientRect();
       if (to !== 'main') setWidth(ref.current.offsetWidth);
@@ -388,7 +393,8 @@ function MessageMenu({
       <div
         ref={ref}
         className={'msg-menu' + (focus ? ' focus' : '')}
-        role="menu"
+        role={page === 'reactions' ? 'dialog' : 'menu'}
+        aria-label={page === 'reactions' ? t('Добавить реакцию') : undefined}
         style={{
           left: pos.left,
           top: pos.top,
@@ -396,7 +402,7 @@ function MessageMenu({
           transformOrigin: pos.origin,
           maxHeight: pos.maxH ?? 'calc(100dvh - 16px)',
           overflowY: 'auto',
-          minWidth: page !== 'main' && width ? Math.max(width, 260) : undefined,
+          minWidth: page !== 'main' && page !== 'reactions' && width ? Math.max(width, 260) : undefined,
           maxWidth: page === 'delete' && width ? Math.max(width, 280) : undefined,
         }}
       >
@@ -405,7 +411,7 @@ function MessageMenu({
             {react && (
               <>
                 <div className="mm-reacts" role="group" aria-label={t('Реакции')}>
-                  {REACTIONS.map((e) => (
+                  {react.quick.map((e) => (
                     <button
                       key={e}
                       type="button"
@@ -421,6 +427,17 @@ function MessageMenu({
                       {e}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className="mm-react mm-add-reaction"
+                    aria-label={t('Добавить реакцию')}
+                    title={t('Добавить реакцию')}
+                    aria-haspopup="dialog"
+                    onPointerDown={() => (armed.current = true)}
+                    onClick={() => armed.current && go('reactions')}
+                  >
+                    <Icon name="plus" size={22} />
+                  </button>
                 </div>
                 <div className="msg-menu-sep" />
               </>
@@ -452,6 +469,17 @@ function MessageMenu({
             {tail.length > 0 && main.length > 0 && <div className="msg-menu-sep" />}
             {tail.map(button)}
           </div>
+        ) : page === 'reactions' && react ? (
+          <div className="mm-page mm-page-reads mm-page-reactions anim" key="reactions">
+            <button type="button" className="msg-menu-item mm-back" aria-label={t('Назад')} autoFocus onClick={() => go('main')}>
+              <Icon name="back" size={18} />
+              <span>{t('Добавить реакцию')}</span>
+            </button>
+            <EmojiPicker selected={react.mine} onPick={(emoji) => {
+              onClose();
+              react.pick(emoji);
+            }} />
+          </div>
         ) : page === 'delete' && del ? (
           <div className="mm-page mm-page-reads anim" key="delete">
             {del.mine && (
@@ -481,7 +509,9 @@ function MessageMenu({
   );
 }
 
-export function ChatModal({ title, children, onClose, closeButton = true, movable = false }: { title: string; children: ReactNode; onClose?: () => void; closeButton?: boolean; movable?: boolean }) {
+export function ChatModal({ title, header, children, onClose, closeButton = true, movable = false }: {
+  title: string; header?: ReactNode; children: ReactNode; onClose?: () => void; closeButton?: boolean; movable?: boolean;
+}) {
   const position = useRef({ x: 0, y: 0 });
   const drag = useRef<{ pointerX: number; pointerY: number; minX: number; maxX: number; minY: number; maxY: number }>();
   useEffect(() => {
@@ -494,7 +524,8 @@ export function ChatModal({ title, children, onClose, closeButton = true, movabl
     <div className={'chat-modal-wrap' + (movable ? ' movable' : '')} onClick={movable ? undefined : onClose}>
       <div className="chat-modal" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}
         onPointerDown={movable ? (e) => {
-          if (e.button !== 0 || !e.isPrimary || (e.target as Element).closest('button, a, input, textarea, select')) return;
+          const target = e.target as Element;
+          if (e.button !== 0 || !e.isPrimary || !e.currentTarget.contains(target) || target.closest('button, a, input, textarea, select')) return;
           if (e.pointerType === 'mouse') e.preventDefault();
           const modal = e.currentTarget;
           const rect = modal.getBoundingClientRect();
@@ -518,7 +549,7 @@ export function ChatModal({ title, children, onClose, closeButton = true, movabl
         } : undefined}
         onLostPointerCapture={movable ? () => { drag.current = undefined; } : undefined}>
         <div className="chat-modal-head">
-          <b>{title}</b>
+          {header ?? <b>{title}</b>}
           {closeButton && onClose && <button className="icon-btn" title={t('Закрыть')} onClick={onClose}>
             <Icon name="close" />
           </button>}
@@ -562,7 +593,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
   app: AppState; chat: Chat; channel: Channel; compact?: boolean; directPeer?: string; splitHeader?: ReactNode; historyIntro?: ReactNode; messagingBlocked?: boolean;
 }) {
   const welcome = !!channel.welcome || (!directPeer && channel.room === `${app.server.id}-welcome`);
-  const cls = 'chat' + (app.glassChat ? ' transparent' : '') + (welcome ? ' welcome-chat' : '');
+  const cls = 'chat compose-chat' + (app.glassChat ? ' transparent' : '') + (welcome ? ' welcome-chat' : '');
   const title = directPeer ? channel.name : channel.kind === 'voice' ? t('чат «{0}»', { 0: channel.name }) : `#${channel.name}`;
   const me = app.name;
   const mentionPeople = useMemo(() => directPeer ? undefined : app.members.map((m) => m.username).filter((n) => n !== me), [app.members, directPeer, me]);
@@ -577,6 +608,8 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
   const [fwd, setFwd] = useState<Id[] | null>(null);
   const [focus, setFocus] = useState<{ id: Id; n: number } | null>(null);
   const [sent, setSent] = useState<{ room: string }>();
+  const messageFlights = useRef(new Map<string, MessageFlightSource>()).current;
+  useLayoutEffect(() => () => messageFlights.clear(), [channel.room, messageFlights]);
   const pinnedView = chat.view === 'pinned';
   const [search, setSearch] = useState<{ room: string; query: string } | null>(null);
   const searching = search?.room === channel.room && !pinnedView && selected === null;
@@ -909,6 +942,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
       {inviteServer && (
         <span className="rq-thumb pb-thumb pb-invite-avatar" aria-hidden="true" style={{ background: serverBackground(inviteServer) }} onClick={openPin}>
           {!inviteServer.avatar && inviteServer.short}
+          <ServerAvatarPhoto server={inviteServer} />
         </span>
       )}
       <button type="button" className="pb-body" onClick={openPin} title={t('Перейти к сообщению')}>
@@ -957,6 +991,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
         historyIntro={pinnedView ? undefined : historyIntro}
         room={channel.room}
         sent={!pinnedView && sent?.room === channel.room ? sent : undefined}
+        messageFlights={pinnedView ? undefined : messageFlights}
         me={me}
         more={!pinnedView && chat.hasMore}
         loadingOlder={chat.loadingOlder}
@@ -1075,7 +1110,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
           allowPhotos={!editing}
           people={mentionPeople}
           onError={(t) => app.notify(t, 'error')}
-          onSend={(text, photos) => {
+          onSend={(text, photos, input) => {
             if (editing) {
               const t = text.trim();
               if (!t) return false;
@@ -1084,14 +1119,23 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
               if (stash.current) window.setTimeout(() => seedText(stash.current), 0);
               return true;
             }
-            const ok = chat.send(text, reply?.id ?? null, photos);
+            const source = input && text.trim() ? captureMessageFlight(input) : undefined;
+            const sendId = source ? String(++messageFlightId) : undefined;
+            const ok = chat.send(text, reply?.id ?? null, photos, sendId);
             if (ok) {
+              if (source && sendId) {
+                for (const [id, pending] of messageFlights) {
+                  if (source.at - pending.at > MESSAGE_FLIGHT_MAX_AGE) messageFlights.delete(id);
+                }
+                messageFlights.set(sendId, source);
+              }
               setReply(null);
               setSent({ room: channel.room });
             }
             return ok;
           }}
           onTyping={chat.notifyTyping}
+          onEmojiPick={(emoji) => rememberEmoji(app.me.id, emoji)}
           disabled={!chat.connected || messagingBlocked}
         />
       )}
@@ -1120,7 +1164,10 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
               ? undefined
               : {
                   mine: (menu.m.reactions ?? []).filter((r) => r.users.includes(me)).map((r) => r.e),
-                  pick: (e) => chat.react(menu.m.id, e),
+                  quick: quickReactions(app.me.id),
+                  pick: (emoji) => {
+                    if (chat.react(menu.m.id, emoji)) rememberEmoji(app.me.id, emoji);
+                  },
                 }
           }
           onClose={() => setMenu(null)}

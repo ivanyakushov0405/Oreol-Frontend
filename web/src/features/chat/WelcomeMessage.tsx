@@ -1,6 +1,8 @@
+import { ServerAvatarPhoto } from '../servers/ServerImages';
 import { handleOf, serverBackground, type ChatMessage, type WelcomePart } from '../../shared/model';
 import { t } from '../../shared/i18n';
-import { Avatar } from '../../shared/ui/Avatar';
+import { Icon } from '../../shared/icons';
+import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { openProfile } from '../profile/profile';
 import { messageMentionsMe, withMentions } from './mentions';
 
@@ -13,9 +15,19 @@ export function welcomeParts(template: string, username: string, server: string,
   });
 }
 
-export function MemberJoined({ message }: { message: ChatMessage }) {
+export function ServerMembershipMessage({ message }: { message: ChatMessage }) {
+  const showProfile = () => openProfile(message.user, { inChat: true });
+  if (message.sys === 'member-left') {
+    const text = t('{0} покинул(а) сервер', { 0: message.content });
+    return <div className="sys-row" data-mid={message.id}>
+      <button type="button" className="date-pill sys-note sn-one server-leave-note" title={text} onClick={showProfile}>
+        <Icon name="logout" size={16} /><span className="sn-text">{text}</span>
+      </button>
+    </div>;
+  }
   return <div className="sys-row" data-mid={message.id}>
-    <button type="button" className="join-message-card" onClick={() => openProfile(message.user, { inChat: true })}>
+    <button type="button" className="join-message-card" onClick={showProfile}>
+      <Banner name={message.user} as="span" imageOnly fallbackBanner={message.joinBanner} aria-hidden="true" />
       <Avatar name={message.user} size={72} fallbackAvatar={message.joinAvatar} />
       <span className="join-message-title"><strong>{message.content}</strong> {t('вступил(а) на сервер')}</span>
       <span className="join-message-handle">{handleOf(message.user)}</span>
@@ -30,7 +42,7 @@ export function WelcomeMessage({ message, time, myTag, preview = false }: { mess
   const parts = message.welcomeData?.parts;
   const mentioned = !preview && messageMentionsMe(message, myTag, myTag.slice(1));
   return <div className={'msg welcome-message' + (preview ? ' welcome-preview-message' : '') + (mentioned ? ' mention-me' : '')} data-mid={preview ? undefined : message.id}>
-    <span className="msg-ava"><span className="avatar" style={{ width: 34, height: 34, background: serverBackground(server) }}>{!server.avatar && server.short}</span></span>
+    <span className="msg-ava"><span className="avatar" style={{ width: 34, height: 34, background: serverBackground(server) }}>{!server.avatar && server.short}<ServerAvatarPhoto server={server} /></span></span>
     <div className="bubble">
       <div className="meta"><strong className="msg-nick">{server.name}</strong><time>{time}</time></div>
       <div className="text">{parts ? parts.map((part, i) => part.type === 'bold' ? <strong key={i}>{part.text}</strong> : part.type === 'mention' ?

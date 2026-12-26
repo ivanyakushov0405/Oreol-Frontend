@@ -1,3 +1,4 @@
+import { ServerAvatarPhoto } from '../servers/ServerImages';
 import { useId, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import type { AppState } from '../../app/useAppState';
 import type { PublicUser } from '../../shared/api';
@@ -103,6 +104,7 @@ export function ForwardTargets({ app, currentRoom, onForward }: {
                     style={{ background: serverBackground(item) }} aria-pressed={item.id === server.id}
                     aria-label={item.name} title={item.name} onClick={() => setServerId(item.id)}>
                     {!item.avatar && item.short}
+                    <ServerAvatarPhoto server={item} />
                   </button>
                 ))}
               </div>
@@ -124,6 +126,7 @@ export function ForwardTargets({ app, currentRoom, onForward }: {
                       onClick={() => onForward({ room: channel.room, server, channel, label })}>
                       <span className="fwd-srv" style={{ background: serverBackground(server) }}>
                         {!server.avatar && server.short}
+                        <ServerAvatarPhoto server={server} />
                       </span>
                       <span className="fwd-text">
                         <b><Icon name={voice ? 'voice' : 'chats'} size={16} /><span>{label}</span></b>

@@ -1,12 +1,12 @@
 import { DIRECT_CHAT_OPENED, DirectCallBadge, DirectChatList, DirectConversation, DirectUnreadBadge, useDirectChats } from '../../features/chat/DirectChats';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { markForward, markReturn, parseRoute, paths, useUrlSync } from '../../app/router';
-import type { AppState } from '../../app/useAppState';
+import { lsGet, lsSet, type AppState } from '../../app/useAppState';
 import { STATUS_ITEMS } from '../../features/account/AccountMenu';
 import { presenceLine } from '../../features/account/status';
 import { ChatBody, PinnedButton } from '../../features/chat/ChatBody';
 import { ChatInfo, openChatSearch, useChatSearchActive } from '../../features/chat/ChatInfo';
-import { serverMuteKey, setMuted, useMuted, useMutedRooms } from '../../features/notifications/mute';
+import { setMuted, useMuted, useMutedRooms } from '../../features/notifications/mute';
 import { TypingLine } from '../../features/chat/TypingLine';
 import { MENTION_EVENT } from '../../features/chat/mentions';
 import { chatUnread, serverUnreadCount, UnreadBadge } from '../../features/chat/unread';
@@ -15,12 +15,14 @@ import { MemberRow } from '../../features/members/MemberRow';
 import { EDIT_PROFILE_EVENT, openProfile, ProfileDetails, setProfileOpener } from '../../features/profile/profile';
 import { ChannelList } from '../../features/servers/ChannelList';
 import { Rail } from '../../features/servers/Rail';
-import { LeaveServerButton, ServerSettingsBody } from '../../features/settings/ServerSettings';
-import { ServerPrivacyLock } from '../../features/servers/ServerCard';
+import { ServerSettingsBody } from '../../features/settings/ServerSettings';
+import { ServerHeader } from '../../features/servers/ServerHeader';
 import { springNavigate, springPointerDown } from '../../shared/ui/press';
+import { scrollEase, stopEase, stopNativeMomentum } from '../../shared/scroll';
 import { UserSettingsBody } from '../../features/settings/UserSettings';
-import { canOpenServerSection, isServerSection, isUserSection, SERVER_NAV, USER_NAV, serverSectionTitle, userSectionTitle, type ServerSection, type UserSection } from '../../features/settings/nav';
+import { canOpenServerSection, isServerSection, isUserSection, serverSettingsNav, USER_NAV, serverSectionTitle, userSectionTitle, type ServerSection, type UserSection } from '../../features/settings/nav';
 import { VoiceStage } from '../../features/voice/VoiceStage';
+import { useVoiceServerRosters, voiceBadgeCount } from '../../features/voice/useVoice';
 import { Elapsed } from '../../features/voice/VoiceStatus';
 import { ChatsIcon, Icon, SlidersIcon, StrikeIcon, type IconName } from '../../shared/icons';
 import { handleOf, type Channel, type ServerId } from '../../shared/model';
@@ -31,6 +33,7 @@ import { Head } from './MobileHead';
 import { useServerSwipe } from './serverSwipe';
 import { sortServers, useServerOrder } from '../../features/servers/serverOrder';
 import { useStageSwipes } from './swipes';
+import { useServerTransition } from './useServerTransition';
 import { useJellyTabs, useSettled, useTabShadeClip } from './tabs';
 import { t } from '../../shared/i18n';
 
@@ -55,6 +58,20 @@ const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: 'chats', get label() { return t('Чаты'); }, icon: 'oreol' },
   { id: 'you', get label() { return t('Настройки'); }, icon: 'users' },
 ];
+
+const SERVER_VIEW_KEY = 'oreol.mobileServerView';
+
+export function initialMobileServerChannelsOpen() {
+  const route = parseRoute(location.pathname);
+  return route.name === 'server' || (route.name !== 'servers' && lsGet(SERVER_VIEW_KEY) === 'channels');
+}
+
+function ServerTabSwap({ open, icon = false }: { open: boolean; icon?: boolean }) {
+  return <span className={'server-tab-swap' + (icon ? ' server-tab-icon' : '')} data-channels={open || undefined} aria-hidden="true">
+    <span>{icon ? <Icon name="home" size={28} /> : t('Главная')}</span>
+    <span>{icon ? <Icon name="servers" size={28} /> : t('Серверы')}</span>
+  </span>;
+}
 
 const CHAT_MENU: { icon: IconName; label: string }[] = [
   { icon: 'pin', get label() { return t('Закреплённые'); } },
@@ -121,6 +138,13 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   }, []);
   useTabShadeClip(stageRef);
   const [tab, setTab] = useState<Tab>('servers');
+  const [serverChannelsOpen, setServerChannelsOpen] = useState(() => app.servers.length > 0 && initialMobileServerChannelsOpen());
+  const serverTabLabel = serverChannelsOpen ? t('Серверы') : t('Главная');
+  useEffect(() => {
+    lsSet(SERVER_VIEW_KEY, serverChannelsOpen ? 'channels' : 'list');
+  }, [serverChannelsOpen]);
+  const showServerList = () => setServerChannelsOpen(false);
+  const serverTransition = useServerTransition(serverChannelsOpen, tab === 'servers');
   const [directEntering, setDirectEntering] = useState(false);
   const [widgetRoom, setWidgetRoom] = useState<string>();
   const widgetBackPath = useRef<string>();
@@ -130,14 +154,22 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   const [hop, setHop] = useState<Tab | null>(null);
   const hopTimer = useRef(0);
   const tabInTimer = useRef(0);
+  const chatListRef = useRef<HTMLDivElement>(null);
+  const serverListRef = useRef<HTMLDivElement>(null);
+  const serverListState = useRef({ query: '', top: 0 });
+  const lastTabTap = useRef<{ view: 'chats' | 'home' | 'servers'; time: number }>();
   const pickTab = (t: Tab) => {
     if (t !== tab) {
+      lastTabTap.current = undefined;
       if (t === 'chats') selectDirectChat(undefined);
       const st = stageRef.current;
       if (st) {
-        st.dataset.tabIn = '';
         window.clearTimeout(tabInTimer.current);
-        tabInTimer.current = window.setTimeout(() => delete st.dataset.tabIn, 360);
+        if (t === 'servers') delete st.dataset.tabIn;
+        else {
+          st.dataset.tabIn = '';
+          tabInTimer.current = window.setTimeout(() => delete st.dataset.tabIn, 360);
+        }
       }
       setHop(t);
       window.clearTimeout(hopTimer.current);
@@ -145,12 +177,40 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     }
     setTab(t);
   };
+  const tapTab = (e: React.MouseEvent<HTMLButtonElement>, target: Tab) => {
+    const previous = lastTabTap.current;
+    lastTabTap.current = undefined;
+    if (target === tab && target !== 'you' && e.detail > 0) {
+      const view = target === 'servers' && !serverChannelsOpen ? 'home' : target;
+      if (previous?.view === view && e.timeStamp - previous.time <= 350) {
+        if (view === 'servers') showServerList();
+        else {
+          const listRef = view === 'chats' ? chatListRef : serverListRef;
+          const list = listRef.current;
+          if (list && list.scrollTop > 0) {
+            stopEase(list);
+            const momentum = matchMedia('(pointer: coarse)').matches ? stopNativeMomentum(list) : undefined;
+            const scrollToTop = () => {
+              if (listRef.current === list) scrollEase(list, 0);
+            };
+            if (momentum) void momentum.then(scrollToTop);
+            else scrollToTop();
+          }
+        }
+        return;
+      }
+      lastTabTap.current = { view, time: e.timeStamp };
+    }
+    springNavigate(e, () => pickTab(target), .68);
+  };
   const navRef = useRef<HTMLElement>(null);
   const gliderRef = useRef<HTMLSpanElement>(null);
   useJellyTabs(navRef, gliderRef, TABS.findIndex((t) => t.id === tab), TABS.length, (i) => pickTab(TABS[i].id));
   const tabIdx = TABS.findIndex((t) => t.id === tab);
   useStageSwipes(stageRef, {
     onPeek: setPeek,
+    onServerList: tab === 'servers' && serverChannelsOpen ? showServerList : undefined,
+    onServerDrag: serverTransition.drag,
     canTab: (dir) => !!TABS[tabIdx + dir],
     onTab: (dir) => {
       const next = TABS[tabIdx + dir];
@@ -170,7 +230,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   const [chatInfo, setChatInfo] = useState(false);
   const [settingsHome, setSettingsHome] = useState(false);
   const [serverHome, setServerHome] = useState(false);
-  const [serverSection, setServerSection] = useState<ServerSection | null>(null);
+  const [serverSettings, setServerSection] = useState<ServerSection | null>(null);
   const [card, setCard] = useState<string | null>(null);
   const lastSrv = useRef(app.server.id);
   /**
@@ -188,6 +248,14 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     srvQuiet.current = false;
   }
   const srvSwitch = tab === 'servers' && Date.now() - srvSwitchAt.current < 700;
+  const selectServer = (id: ServerId) => {
+    if (!serverChannelsOpen) {
+      srvQuiet.current = id !== app.server.id;
+      srvSwitchAt.current = 0;
+      setServerChannelsOpen(true);
+    }
+    app.setServerId(id);
+  };
   const serverOrder = useServerOrder(`oreol.server-order.${app.me.id}`);
   const swipeServers = sortServers(app.servers, serverOrder);
   const srvDir = useRef<1 | -1>(1);
@@ -259,6 +327,8 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   const online = app.membersOnline;
   const mutedRooms = useMutedRooms();
   const serverUnread = app.servers.reduce((count, server) => count + serverUnreadCount(app, server, mutedRooms), 0);
+  const serverRosters = useVoiceServerRosters(app.servers.map((server) => server.id));
+  const serverVoiceCount = app.servers.reduce((count, server) => count + voiceBadgeCount(server.id, serverRosters[server.id], app.name, app.voice), 0);
   const [leaving, setLeaving] = useState<string | null>(null);
   const activeChannelId = leaving === 'chat' || leaving === 'voice'
     ? null
@@ -276,12 +346,13 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
   // Hide the lower screen only once the upper one has fully slid in, otherwise it is empty underneath during the animation.
   // Settings screens count as upper screens too: their background is transparent (the torus shows), so the screen below fades.
-  const settingsOpen = [settingsHome, serverHome, !!settings, !!serverSection].filter(Boolean).length;
+  const settingsOpen = [settingsHome, serverHome, !!settings, !!serverSettings].filter(Boolean).length;
   const directOpen = (tab === 'chats' || directEntering) && (!!directChat || friendsOpen);
   const splitCallOpen = directOpen && !!directChat && !!callRooms[directChat.room];
   const accountOverCall = directOpen && !!call && call.room === directChat?.room
     && (settings === 'account' || settings === 'account-edit');
-  const underlyingTop = directOpen || !!open || members || settingsOpen > 0;
+  const screenBelowSettings = directOpen || !!open || members;
+  const underlyingTop = screenBelowSettings || settingsOpen > 0;
   const top = !!widgetRoom || underlyingTop;
   const settled = useSettled(underlyingTop);
   const settledRef = useRef(settled);
@@ -299,7 +370,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     leaving === 'chat' ||
     (leaving === 'voice' && !overVoice.current) ||
     leaving === 'members' ||
-    (settingsOpen === 1 && (leaving === 'home' || leaving === 'shome' || leaving === 'ssec' || leaving === 'settings'));
+    (!screenBelowSettings && settingsOpen === 1 && (leaving === 'home' || leaving === 'shome' || leaving === 'ssec' || leaving === 'settings'));
   const covered = underlyingTop && (settled || initialCover.current) && (!leavingTop || leaving === 'widget-call') && !peek;
   const quiet = useRef(new Set<string>());
   const firstApply = useRef(true);
@@ -368,6 +439,11 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       setCallClosing(false);
     }, CALL_BEFORE_VOICE_MS);
   };
+  const openServerVoice = (channel: Channel, serverId?: ServerId) => afterCallCloses(() => {
+    if (serverId !== undefined) selectServer(serverId);
+    setOpen(channel);
+    app.joinVoice(channel);
+  });
   const [callSize, setCallSize] = useState<{ h: number | null; drag: number | null }>({ h: null, drag: null });
   /**
    * Space taken by the widget at the top: its height when expanded, the strip under the pill when collapsed
@@ -451,16 +527,17 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       ret.current = null;
       setBelow(null);
       setTab('servers');
+      setServerChannelsOpen(true);
     } else if (!onVoice) {
       // Voice goes on top of whatever is open: nothing below closes or reopens.
       const was = { open, sid: app.serverId };
-      const keep = { chat: !!open, members, home: settingsHome, settings: !!settings, shome: serverHome, ssec: !!serverSection };
+      const keep = { chat: !!open, members, home: settingsHome, settings: !!settings, shome: serverHome, ssec: !!serverSettings };
       setBelow(open && open.kind === 'text' ? open : null);
       frozen.current =
         open && open.kind === 'text' && app.voice.server && app.voice.server !== app.serverId
           ? { chat: app.general, room: open.room, sub: app.membersReady ? t('{0} в сети', { 0: online.length }) : ' ' }
           : null;
-      overVoice.current = !!open || members || settingsHome || !!settings || serverHome || !!serverSection;
+      overVoice.current = !!open || members || settingsHome || !!settings || serverHome || !!serverSettings;
       retSid.current = was.sid;
       markForward();
       ret.current = () => {
@@ -502,7 +579,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   }
   const chat = frozen.current?.chat ?? app.general;
   const chatMuted = useMuted(chatCh?.room);
-  const serverMuted = useMuted(serverMuteKey(app.server.id));
+  const serverNav = serverSettingsNav(app.server, app.me.id);
   // Before paint, so the chat never shows the previous channel's messages under the new title.
   useLayoutEffect(() => {
     if (chatCh) app.pickChannel(chatCh);
@@ -530,11 +607,11 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
 
   // URL and screens. Order matters: higher screens set the URL later.
   const sid = app.server.id;
-  let path = tab === 'chats' ? paths.chats() : tab === 'you' ? paths.you() : paths.server(sid);
+  let path = tab === 'chats' ? paths.chats() : tab === 'you' ? paths.you() : serverChannelsOpen ? paths.server(sid) : paths.servers();
   if (members) path = paths.members(sid);
   if (open) path = paths.channel(sid, open.id, open.kind === 'voice' && voiceChat);
   if (serverHome) path = paths.serverSettings(sid);
-  if (serverSection) path = paths.serverSettings(sid, serverSection);
+  if (serverSettings) path = paths.serverSettings(sid, serverSettings === 'overview-edit' ? 'overview' : serverSettings);
   if (settingsHome) path = paths.settings();
   if (settings) path = paths.settings(settings);
   if (open && open.kind === 'voice' && overVoice.current) path = paths.channel(sid, open.id, voiceChat);
@@ -603,7 +680,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     const r = parseRoute(p);
     const srv = r.name === 'server' ? app.serverById(r.sid) : undefined;
     if (srv && srv.id !== app.server.id) {
-      if (firstApply.current) srvQuiet.current = true;
+      if (firstApply.current || !serverChannelsOpen) srvQuiet.current = true;
       app.setServerId(srv.id as ServerId);
     }
     const ch = srv && r.name === 'server' ? srv.channels.find((c) => c.id === r.cid) ?? null : null;
@@ -615,8 +692,8 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       open: ch,
       voiceChat: !!ch && ch.kind === 'voice' && sub === 'chat',
       members: !!srv && sub === 'members',
-      serverHome: !!srv && sub === 'settings' && (!isServerSection(sec) || serverHome),
-      serverSection: !!srv && sub === 'settings' && isServerSection(sec) ? sec : null,
+      serverHome: !!srv && serverSettingsNav(srv, app.me.id).length > 0 && sub === 'settings' && (!isServerSection(sec) || serverHome),
+      serverSection: !!srv && sub === 'settings' && isServerSection(sec) && canOpenServerSection(sec, srv, app.me.id) ? sec : null,
       settingsHome: r.name === 'settings' && (!isUserSection(sec) || settingsHome),
       settings: r.name === 'settings' && isUserSection(sec) ? sec : null,
     };
@@ -634,6 +711,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     }
     const apply = () => {
       setTab(want.tab);
+      if (r.name === 'server' || r.name === 'servers') setServerChannelsOpen(!!srv);
       setOpen(want.open);
       setVoiceChat(want.voiceChat);
       setMembers(want.members);
@@ -651,7 +729,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     }
     let key: string | null = null;
     if (settings && !want.settings) key = 'settings';
-    else if (serverSection && !want.serverSection) key = 'ssec';
+    else if (serverSettings && !want.serverSection) key = 'ssec';
     else if (settingsHome && !want.settingsHome) key = 'home';
     else if (serverHome && !want.serverHome) key = 'shome';
     else if (members && !want.members) key = 'members';
@@ -673,10 +751,10 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     if (!voiceChat) q.delete('vchat');
     if (!members) q.delete('members');
     if (!serverHome) q.delete('shome');
-    if (!serverSection) q.delete('ssec');
+    if (!serverSettings) q.delete('ssec');
     if (!settingsHome) q.delete('home');
     if (!settings) q.delete('settings');
-  }, [open, voiceChat, members, serverHome, serverSection, settingsHome, settings]);
+  }, [open, voiceChat, members, serverHome, serverSettings, settingsHome, settings]);
 
   return (
     <div
@@ -723,43 +801,36 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       {!covered && tab === 'servers' && (
         <div className={'m-servers' + underMain}>
           <Hold hold={holdUnder.current}>
-          <h2 className="m-tab-title">{t('Серверы')}</h2>
-          <div className="m-servers-row">
-          <Rail app={app} home={false} noHome onHome={() => pickTab('chats')} onCreateServer={onCreateServer} onServer={(id: ServerId) => app.setServerId(id)} />
+          <h2 className="m-tab-title" aria-label={serverTabLabel}><ServerTabSwap open={serverChannelsOpen} /></h2>
+          <div className="m-servers-row" ref={serverTransition.row} data-morph={serverTransition.moving || undefined}>
+          {[true, false].map((expanded) => (serverTransition.moving || expanded !== serverChannelsOpen) && (
+            <Rail key={expanded ? 'home' : 'servers'} app={app} home={false} noHome expanded={expanded} rosters={serverRosters}
+              scrollRef={expanded ? serverListRef : undefined} listState={expanded ? serverListState.current : undefined}
+              onHome={() => pickTab('chats')} onCreateServer={onCreateServer} onServer={selectServer} onInvites={(id) => {
+                selectServer(id);
+                setServerSection('invites');
+              }} onVoiceChannel={(id, c) => openServerVoice(c, id)} />
+          ))}
+          {(serverChannelsOpen || serverTransition.moving) && (
           <div className="srv-stack" ref={stackRef}>
           <aside className={'sidebar glass' + (srvSwitch ? ' srv-switch' : '')} data-srv-dir={srvDir.current === 1 ? 'next' : 'prev'}>
             <div key={app.server.id} className="srv-body">
-            <div className="sidebar-head">
-              <div className="grow srv-name">
-                {app.server.private && <ServerPrivacyLock size={18} />}
-                <span className="srv-name-text" key={app.server.id}>{app.server.name}</span>
-                {serverMuted && <span className="srv-muted" title={t('Уведомления выключены')}><Icon name="bell-off" size={17} /></span>}
-                <button type="button" className="icon-btn srv-arrow" title={t('Настройки сервера')} aria-label={t('Настройки сервера')} onClick={() => setServerHome(true)}>
-                  <Icon name="chevron-down" size={18} />
-                </button>
-              </div>
-              <button className="icon-btn srv-members" title={t('Участники')} aria-label={t('Участники')} onClick={() => setMembers(true)}>
-                <Icon key={app.server.id} name="users" />
-              </button>
-            </div>
-            <div className="sidebar-scroll">
-              <div key={app.server.id} className="srv-channels">
-              <ChannelList
-                app={app}
-                active={activeChannelId}
-                onOpen={(c) => {
-                  if (c.kind === 'voice') afterCallCloses(() => {
-                    setOpen(c);
-                    app.joinVoice(c);
-                  });
-                  else setOpen(c);
-                }}
-              />
-              </div>
-            </div>
+            <ChannelList
+              mobile
+              app={app}
+              active={activeChannelId}
+              header={<ServerHeader app={app} onBack={showServerList}
+                onSettings={serverNav.length ? () => setServerHome(true) : undefined}
+                onInvites={() => setServerSection('invites')} onMembers={() => setMembers(true)} />}
+              onOpen={(c) => {
+                if (c.kind === 'voice') openServerVoice(c);
+                else setOpen(c);
+              }}
+            />
             </div>
           </aside>
           </div>
+          )}
           </div>
           </Hold>
         </div>
@@ -767,7 +838,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
 
       {!covered && tab === 'chats' && (
         <div className={'direct-mobile-list' + underMain}>
-          <DirectChatList app={app} mobile onSelectRoom={(room) => {
+          <DirectChatList app={app} mobile scrollRef={chatListRef} onSelectRoom={(room) => {
             if (room === activeDirectRoom) afterCallCloses(() => selectDirectChat(room));
             else selectDirectChat(room);
           }} />
@@ -834,29 +905,36 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       {!covered && (
       <nav ref={navRef} className={'tabbar glass' + underMain}>
         <span ref={gliderRef} className="tab-glider" aria-hidden="true" />
-        {TABS.map((t) => (
-          <button key={t.id} className={'tab' + (tab === t.id ? ' on' : '') + (hop === t.id ? ' hop' : '')} {...springItem(() => pickTab(t.id))}>
+        {TABS.map((item) => (
+          <button key={item.id} className={'tab' + (tab === item.id ? ' on' : '') + (hop === item.id ? ' hop' : '')}
+            aria-label={item.id === 'servers' ? serverTabLabel : undefined}
+            onPointerDown={(e) => springPointerDown(e, e.currentTarget, .68)} onClick={(e) => tapTab(e, item.id)}>
             <span className="tab-ico">
-              {t.id === 'you' ? (
+              {item.id === 'you' ? (
                 <Avatar name={app.name} size={27} />
+              ) : item.id === 'servers' ? (
+                <ServerTabSwap open={serverChannelsOpen} icon />
               ) : (
-                <Icon name={t.icon} size={28} className={t.icon === 'oreol' ? 'ico-oreol' : undefined} />
+                <Icon name={item.icon} size={28} className={item.icon === 'oreol' ? 'ico-oreol' : undefined} />
               )}
-              {t.id === 'chats' && <span className="mobile-tab-badges"><DirectCallBadge /><DirectUnreadBadge /></span>}
-              {t.id === 'servers' && serverUnread > 0 && <span className="mobile-tab-badges">
+              {item.id === 'chats' && <span className="mobile-tab-badges"><DirectCallBadge /><DirectUnreadBadge /></span>}
+              {item.id === 'servers' && (serverVoiceCount > 0 || serverUnread > 0) && <span className="mobile-tab-badges">
+                {serverVoiceCount > 0 && <span className="voice-badge" aria-label={t('В голосовых каналах: {0}', { 0: serverVoiceCount })}>
+                  <Icon name="mic" size={12} />{serverVoiceCount}
+                </span>}
                 <UnreadBadge n={serverUnread} rooms={app.servers.flatMap((server) => server.channels.map((channel) => channel.room))} />
               </span>}
             </span>
-            {t.label}
+            {item.id === 'servers' ? <ServerTabSwap open={serverChannelsOpen} /> : item.label}
           </button>
         ))}
         <span className="tab-highlight" aria-hidden="true">
           {TABS.map((t) => (
             <span key={t.id} className={'tab' + (tab === t.id ? ' on' : '') + (hop === t.id ? ' hop' : '')}>
               <span className="tab-ico">
-                {t.id !== 'you' && <Icon name={t.icon} size={28} />}
+                {t.id === 'servers' ? <ServerTabSwap open={serverChannelsOpen} icon /> : t.id !== 'you' && <Icon name={t.icon} size={28} />}
               </span>
-              {t.label}
+              {t.id === 'servers' ? <ServerTabSwap open={serverChannelsOpen} /> : t.label}
             </span>
           ))}
         </span>
@@ -873,7 +951,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           <Hold hold={holdUnder.current}>
           <Head
             title={chatCh.name}
-            icon={chatCh.welcome ? "user-plus" : "chats"}
+            icon={chatCh.welcome ? "chat-join" : "chats"}
             onTitle={chatCh.welcome ? undefined : () => setChatInfo(true)}
             onBack={() => close('chat', () => setOpen(null))}
             actions={
@@ -1058,7 +1136,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           onClose={() => setCard(null)}
           full={(sheetNickname) => (
             <ProfileDetails app={app} name={card} sheetSince={cardMember?.joinedAt ?? ''} serverOwner={cardMember?.serverOwner}
-              sheetNickname={sheetNickname} onClose={() => setCard(null)} />
+              sheetNickname={sheetNickname} onClose={() => setCard(null)} hideActions={card === app.name} />
           )}
           onProfile={() => {
             const mine = card === app.name;
@@ -1120,7 +1198,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
           <Head title={t('Настройки сервера')} onBack={() => close('shome', () => setServerHome(false))} />
           <SpringScroll className="m-settings-home">
             <div className="m-list glass">
-              {SERVER_NAV.filter((n) => !n.group && n.id !== 'moderation' && canOpenServerSection(n.id, app.server, app.me.id)).map((n) => (
+              {serverNav.filter((n) => !n.group && n.id !== 'moderation').map((n) => (
                 <div className="m-settings-row" key={n.id}>
   <button
 
@@ -1138,10 +1216,10 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
                 </div>
               ))}
             </div>
-            {canOpenServerSection('moderation', app.server, app.me.id) && <>
+            {serverNav.some((n) => n.group) && <>
             <div className="overline m-group-title">{t('Модерация')}</div>
             <div className="m-list glass">
-              {SERVER_NAV.filter((n) => n.group || n.id === 'moderation').map((n) => (
+              {serverNav.filter((n) => n.group || n.id === 'moderation').map((n) => (
                 <div className="m-settings-row" key={n.id}>
   <button
 
@@ -1160,30 +1238,30 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
               ))}
             </div>
             </>}
-            {app.server.ownerId !== app.me.id && <div className="m-list glass">
-              <LeaveServerButton key={app.server.id} app={app} mobile />
-            </div>}
           </SpringScroll>
           </Hold>
         </div>
       )}
 
-      {serverSection && (
+      {serverSettings && (
         <div className={'m-settings' + belowVoice + slide('ssec')}>
           <Hold hold={holdUnder.current}>
-          <Head title={serverSectionTitle(serverSection)} swapKey={serverSection} fromTitle={t('Настройки сервера')} onBack={() => {
-            if (serverSection === 'overview-edit' && !stageRef.current?.hasAttribute('data-swiped')) setServerSection('overview');
-            else close('ssec', () => setServerSection(null));
-          }} />
+          <Head title={serverSectionTitle(serverSettings)} swapKey={serverSettings}
+            fromTitle={serverSettings === 'overview-edit' ? t('Обзор') : serverHome ? t('Настройки сервера') : undefined}
+            onBack={() => {
+              if (serverSettings === 'overview-edit' && !stageRef.current?.hasAttribute('data-swiped')) setServerSection('overview');
+              else close('ssec', () => setServerSection(null));
+            }} />
           <SpringScroll className="settings-body" style={{ overflowY: 'auto' }}>
-            <ServerSettingsBody app={app} section={serverSection} onSection={setServerSection} />
+            <ServerSettingsBody app={app} section={serverSettings} onSection={setServerSection} />
           </SpringScroll>
           </Hold>
         </div>
       )}
 
       {settings && (
-        <div className={'m-settings' + (settings === 'appearance' ? ' m-appearance' : '') + (accountOverCall ? ' account-over-call' : '') + belowVoice + slide('settings')}>
+        <div className={'m-settings' + (settings === 'appearance' ? ' m-appearance' : '') + (accountOverCall ? ' account-over-call' : '') + belowVoice + slide('settings')}
+          data-account-edit={settings === 'account-edit' || undefined}>
           <Head title={userSectionTitle(settings)} fromTitle={settingsHome ? t('Настройки') : undefined} onBack={() => close('settings', () => setSettings(null))} />
           <SpringScroll className="settings-body" style={{ overflowY: 'auto' }}>
             <UserSettingsBody app={app} section={settings} onSection={setSettings} />

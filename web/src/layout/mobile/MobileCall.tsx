@@ -1,7 +1,7 @@
-import { IncomingCallButtons, useDirectChats } from '../../features/chat/DirectChats';
+import { IncomingCallButtons, IncomingCallPicker, useDirectChats } from '../../features/chat/DirectChats';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { AppState } from '../../app/useAppState';
-import { pingClass, QUALITY_TITLE, SignalIcon, useElapsed } from '../../features/voice/VoiceStatus';
+import { SignalIcon, useElapsed, voiceConnectionStatus } from '../../features/voice/VoiceStatus';
 import { useMicLevel } from '../../features/voice/micLevel';
 import { Icon, StrikeIcon } from '../../shared/icons';
 import { t } from '../../shared/i18n';
@@ -33,7 +33,7 @@ export function MobileIncomingCall({ onMeasure }: { onMeasure?: (height: number)
             <Avatar name={incoming.peer} size={44} />
             <div className="m-call-text" role="status">
               <span className="where"><DisplayName name={incoming.peer} global /></span>
-              <span className="s">{t('Входящий звонок')}</span>
+              <div className="s"><IncomingCallPicker /></div>
             </div>
             <IncomingCallButtons onDecline={() => void respond(incoming, false)} onAccept={() => void respond(incoming, true)} />
           </div>
@@ -90,8 +90,7 @@ export function MobileCall({
   const srv = app.serverById(v.server);
   const ch = srv?.channels.find((c) => c.kind === 'voice' && c.room === v.channel);
   const name = (peer ? peerName : ch?.name) ?? t('Голосовой');
-  const connecting = v.state === 'connecting';
-  const q = connecting ? 'q-medium' : `q-${v.quality}`;
+  const connection = voiceConnectionStatus(v);
   const shut = gone || min;
   const end = (y: number | null) => {
     const g = grab.current;
@@ -109,21 +108,22 @@ export function MobileCall({
       <div className="m-call-box" ref={box} style={drag != null && h ? ({ '--drag-op': Math.max(0.15, 1 + (1.4 * drag) / h), transform: `translateY(${drag * 0.35}px)` } as React.CSSProperties) : undefined}>
         <div className="m-call glass">
           <div className="m-call-top">
-            <span className={'m-call-signal ' + q} title={v.rtt != null ? t('Пинг {0} мс', { 0: v.rtt }) : undefined}>
+            <span className={'m-call-signal ' + connection.color} title={connection.quality ?? connection.title}>
               <SignalIcon size={24} />
             </span>
             <button className="m-call-text" onClick={onOpenHere} title={t('Открыть голосовой канал')} tabIndex={shut ? -1 : undefined}>
               <span className="t">
-                <b className={'st ' + q}>{connecting ? t('Подключение…') : QUALITY_TITLE[v.quality]}</b>
-                {!connecting && <span className={'ping ' + pingClass(v.rtt, v.quality)}>{v.rtt != null ? t('{0} мс', { 0: v.rtt }) : t('… мс')}</span>}
+                <b className={'st webrtc-state ' + connection.color} role="status">{connection.title}</b>
+                {connection.ready && <span className={'ping ' + connection.color}>{v.rtt != null ? t('{0} мс', { 0: v.rtt }) : t('… мс')}</span>}
+              </span>
+              <span className="s call-details">
                 <span className="where">
                   <span className="ch">{name}</span>
                   {srv?.name && <span className="sv">{srv.name}</span>}
                 </span>
-              </span>
-              <span className="s">
-                {v.peers.length}{t(' в канале')}
-                {elapsed && ` · ${elapsed}`}
+                <span className="call-details-meta">
+                  {v.peers.length}{t(' в канале')}{elapsed && ` · ${elapsed}`}
+                </span>
               </span>
             </button>
             <button className="m-call-back" title={t('Вернуться в голосовой канал')} aria-label={t('Вернуться в голосовой канал')} onClick={onOpen}>
@@ -191,15 +191,18 @@ export function MobileCallPill({ app, shown, onExpand }: { app: AppState; shown:
   const srv = app.serverById(v.server);
   const ch = srv?.channels.find((c) => c.kind === 'voice' && c.room === v.channel);
   const name = (peer ? peerName : ch?.name) ?? t('Голосовой');
-  const q = v.state === 'connecting' ? 'q-medium' : `q-${v.quality}`;
+  const connection = voiceConnectionStatus(v);
   return (
-    <button className={'m-call-pill' + (shown ? '' : ' gone')} onClick={onExpand} title={t('Развернуть виджет звонка')} tabIndex={shown ? undefined : -1} aria-hidden={shown ? undefined : true}>
-      <span className={'sig ' + q}>
+    <button className={'m-call-pill' + (shown ? '' : ' gone')} onClick={onExpand} title={t('Развернуть виджет звонка')}
+      aria-label={`${t('Развернуть виджет звонка')} · ${name} · ${connection.title}`} tabIndex={shown ? undefined : -1} aria-hidden={shown ? undefined : true}>
+      <span className={'sig ' + connection.color}>
         <SignalIcon size={16} />
       </span>
       <span className="txt">
-        <span className="ch">{name}</span>
-        {srv?.name && <span className="sv">{srv.name}</span>}
+        {connection.ready ? <>
+          <span className="ch">{name}</span>
+          {srv?.name && <span className="sv">{srv.name}</span>}
+        </> : <span role="status">{connection.title}</span>}
       </span>
     </button>
   );

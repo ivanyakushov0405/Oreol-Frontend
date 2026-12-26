@@ -1,9 +1,9 @@
-import { usernameMenuProps } from '../members/userMenu';
+import { CopyUsername } from '../members/userMenu';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AppState } from '../../app/useAppState';
 import { Icon } from '../../shared/icons';
-import { handleOf, type Status } from '../../shared/model';
+import type { Status } from '../../shared/model';
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { t } from '../../shared/i18n';
 
@@ -62,7 +62,7 @@ export function AccountMenu({
         </span>
         <div className="acct-id">
           <h3>{app.me.displayName}</h3>
-          <span {...usernameMenuProps(app.name, app.notify)}>{handleOf(app.name)}</span>
+          <CopyUsername name={app.name} notify={app.notify} />
         </div>
         <div className="acct-items">
           <div className="acct-over">{t('Статус')}</div>

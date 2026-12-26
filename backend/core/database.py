@@ -123,6 +123,8 @@ def init_auth_db():
             bio TEXT NOT NULL DEFAULT '',
             avatar TEXT,
             banner TEXT,
+            avatar_framing TEXT,
+            banner_framing TEXT,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS sessions (
@@ -163,6 +165,31 @@ def init_auth_db():
     cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
     if "last_used" not in cols:
         conn.execute("ALTER TABLE sessions ADD COLUMN last_used DATETIME")
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+    for column in ("avatar_framing", "banner_framing"):
+        if column not in user_cols:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {column} TEXT")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'friend_requests'").fetchone():
+        conn.execute(
+            "CREATE TABLE friend_requests ("
+            "sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
+            "recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
+            "PRIMARY KEY (sender_id, recipient_id), CHECK (sender_id != recipient_id))"
+        )
+        conn.execute("CREATE INDEX friend_requests_recipient ON friend_requests(recipient_id)")
+        conn.execute(
+            "INSERT INTO friend_requests SELECT f.user_id, f.friend_id FROM user_friends f "
+            "WHERE NOT EXISTS (SELECT 1 FROM user_friends r WHERE (r.user_id, r.friend_id) = (f.friend_id, f.user_id)) "
+            "AND NOT EXISTS (SELECT 1 FROM user_blocks b "
+            "WHERE (b.user_id, b.blocked_id) IN ((f.user_id, f.friend_id), (f.friend_id, f.user_id)))"
+        )
+        conn.execute(
+            "DELETE FROM user_friends AS f WHERE (f.user_id, f.friend_id) IN (SELECT sender_id, recipient_id FROM friend_requests) "
+            "OR EXISTS (SELECT 1 FROM user_blocks b "
+            "WHERE (b.user_id, b.blocked_id) IN ((f.user_id, f.friend_id), (f.friend_id, f.user_id)))"
+        )
     conn.commit()
     conn.close()
 
@@ -247,15 +274,14 @@ def init_servers_db():
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             PRIMARY KEY (server_id, user_id)
         );
-        CREATE TABLE IF NOT EXISTS server_invites (
-            token_hash TEXT PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS server_personal_invites (
             server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
-            expires_at DATETIME NOT NULL
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            expires_at DATETIME NOT NULL,
+            PRIMARY KEY (server_id, user_id)
         );
-        CREATE INDEX IF NOT EXISTS server_invites_by_server ON server_invites(server_id);
-        CREATE TABLE IF NOT EXISTS deleted_server_invites (
-            token_hash TEXT PRIMARY KEY
-        );
+        DROP TABLE IF EXISTS server_invites;
+        DROP TABLE IF EXISTS deleted_server_invites;
         CREATE TABLE IF NOT EXISTS deleted_servers (
             server_id TEXT PRIMARY KEY
         );
@@ -266,15 +292,6 @@ def init_servers_db():
     server_cols = {r["name"] for r in conn.execute("PRAGMA table_info(servers)")}
     if "welcome_template" not in server_cols:
         conn.execute("ALTER TABLE servers ADD COLUMN welcome_template TEXT NOT NULL DEFAULT ''")
-    invite_cols = {r["name"] for r in conn.execute("PRAGMA table_info(server_invites)")}
-    if "token" not in invite_cols:
-        conn.execute("ALTER TABLE server_invites ADD COLUMN token TEXT")
-    if "created_by" not in invite_cols:
-        conn.execute("ALTER TABLE server_invites ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
-    if "revoked_at" not in invite_cols:
-        conn.execute("ALTER TABLE server_invites ADD COLUMN revoked_at DATETIME")
-    if "label" not in invite_cols:
-        conn.execute("ALTER TABLE server_invites ADD COLUMN label TEXT NOT NULL DEFAULT ''")
     if "private" not in server_cols:
         conn.execute("ALTER TABLE servers ADD COLUMN private INTEGER NOT NULL DEFAULT 1")
     if "avatar" not in server_cols:
@@ -283,6 +300,9 @@ def init_servers_db():
         conn.execute("ALTER TABLE servers ADD COLUMN banner_gradient TEXT")
     if "banner" not in server_cols:
         conn.execute("ALTER TABLE servers ADD COLUMN banner TEXT")
+    for column in ("avatar_framing", "banner_framing"):
+        if column not in server_cols:
+            conn.execute(f"ALTER TABLE servers ADD COLUMN {column} TEXT")
     if "owner_id" not in server_cols:
         conn.execute("ALTER TABLE servers ADD COLUMN owner_id INTEGER REFERENCES users(id)")
         # A legacy creator joined in the same transaction. Ambiguous timestamps cannot establish ownership.

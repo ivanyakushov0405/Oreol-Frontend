@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { Icon } from '../../shared/icons';
 import { fileSize, handleOf, MENTION_ALL, MAX_FILE_MB, MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, PHOTO_TYPES, VIDEO_TYPES, type Attachment } from '../../shared/model';
@@ -7,6 +7,24 @@ import { DisplayName } from '../members/Nick';
 import { MENTION_EVENT } from './mentions';
 import { t } from '../../shared/i18n';
 import { liftPointerDown, springPointerDown, springPress } from '../../shared/ui/press';
+import { EmojiPicker } from './EmojiPicker';
+
+const EMOJI_HOVER_MARGIN = 10;
+const EMOJI_HOVER_OPEN_MS = 350;
+const EMOJI_HOVER_CLOSE_MS = 250;
+
+function inEmojiHoverArea(x: number, y: number, button: DOMRect, panel: DOMRect) {
+  const left = panel.left - EMOJI_HOVER_MARGIN;
+  const right = panel.right + EMOJI_HOVER_MARGIN;
+  const bottom = panel.bottom + EMOJI_HOVER_MARGIN;
+  if (y >= panel.top - EMOJI_HOVER_MARGIN && y <= bottom) return x >= left && x <= right;
+  if (y <= bottom || y > button.bottom) return false;
+
+  // Connect the lower corners so a straight path from any point on the button stays inside.
+  const depth = (y - bottom) / (button.bottom - bottom);
+  return x >= left + (button.left - left) * depth
+    && x <= right + (button.right - right) * depth;
+}
 
 export function syncComposerHeight(el: HTMLElement) {
   const box = el.parentElement;
@@ -21,6 +39,7 @@ export function Composer({
   placeholder,
   onSend,
   onTyping,
+  onEmojiPick,
   disabled,
   bar,
   seed,
@@ -34,10 +53,11 @@ export function Composer({
   animateReturn?: boolean;
   people?: string[];
   placeholder: string;
-  onSend: (text: string, photos: number[]) => boolean;
+  onSend: (text: string, photos: number[], input?: HTMLTextAreaElement) => boolean;
   allowPhotos?: boolean;
   onError?: (text: string) => void;
   onTyping?: () => void;
+  onEmojiPick?: (emoji: string) => void;
   disabled?: boolean;
   bar?: ReactNode;
   seed?: { key: number; text: string | null } | null;
@@ -47,6 +67,19 @@ export function Composer({
   const [returning] = useState(animateReturn);
   const [text, setText] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const emojiButton = useRef<HTMLButtonElement>(null);
+  const emojiPanel = useRef<HTMLDivElement>(null);
+  const pendingEmojiHover = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const emojiCaret = useRef<number | null>(null);
+  const emojiTouch = useRef(false);
+  const emojiPanelId = useId();
+  const [emojiMode, setEmojiMode] = useState<'hover' | 'keyboard' | 'touch' | null>(null);
+  const emojiOpen = emojiMode !== null && !disabled;
+  const cancelEmojiHover = () => {
+    window.clearTimeout(pendingEmojiHover.current?.timer);
+    pendingEmojiHover.current = null;
+  };
+  useEffect(() => () => window.clearTimeout(pendingEmojiHover.current?.timer), []);
   const [caret, setCaret] = useState(0);
   const [pick, setPick] = useState(0);
   const [mentionOff, setMentionOff] = useState<string | null>(null);
@@ -54,7 +87,7 @@ export function Composer({
   const at = /(^|\s)@([\p{L}\p{N}._]*)$/u.exec(before);
   const query = at ? at[2].toLowerCase() : null;
   const hits =
-    !people || query === null || mentionOff === before
+    emojiOpen || !people || query === null || mentionOff === before
       ? []
       : [
           ...people
@@ -83,6 +116,93 @@ export function Composer({
     }
   };
   const fileRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const pos = emojiCaret.current;
+    if (pos === null) return;
+    emojiCaret.current = null;
+    inputRef.current?.setSelectionRange(pos, pos);
+  });
+  useEffect(() => {
+    if (!emojiOpen) return;
+    if (emojiMode === 'keyboard') emojiPanel.current?.querySelector('button')?.focus({ preventScroll: true });
+
+    const inPicker = (target: EventTarget | null) =>
+      target instanceof Node && (emojiButton.current?.contains(target) || emojiPanel.current?.contains(target));
+    let closeTimer: number | undefined;
+    const cancelClose = () => {
+      window.clearTimeout(closeTimer);
+      closeTimer = undefined;
+    };
+    const scheduleClose = () => {
+      closeTimer ??= window.setTimeout(() => setEmojiMode(null), EMOJI_HOVER_CLOSE_MS);
+    };
+    const trackMouse = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      if (inPicker(e.target)) {
+        cancelClose();
+        return;
+      }
+      const button = emojiButton.current?.getBoundingClientRect();
+      const panel = emojiPanel.current?.getBoundingClientRect();
+      if (button && panel && inEmojiHoverArea(e.clientX, e.clientY, button, panel)) cancelClose();
+      else scheduleClose();
+    };
+    const leaveWindow = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.relatedTarget === null) scheduleClose();
+    };
+    const onOutside = (e: Event) => {
+      if (!inPicker(e.target)) setEmojiMode(null);
+    };
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (emojiPanel.current?.contains(document.activeElement)) emojiButton.current?.focus({ preventScroll: true });
+      setEmojiMode(null);
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    if (emojiMode === 'hover') {
+      window.addEventListener('pointermove', trackMouse, true);
+      window.addEventListener('pointerout', leaveWindow, true);
+    } else {
+      document.addEventListener('focusin', onOutside);
+    }
+    window.addEventListener('keydown', onEscape, true);
+    return () => {
+      cancelClose();
+      document.removeEventListener('pointerdown', onOutside, true);
+      document.removeEventListener('focusin', onOutside);
+      window.removeEventListener('pointermove', trackMouse, true);
+      window.removeEventListener('pointerout', leaveWindow, true);
+      window.removeEventListener('keydown', onEscape, true);
+    };
+  }, [emojiOpen, emojiMode]);
+  const insertEmoji = (emoji: string) => {
+    const el = inputRef.current;
+    if (!el || el.disabled) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const prefix = text.slice(0, start);
+    const suffix = text.slice(end);
+    let inserted = emoji;
+    if (/^\p{Regional_Indicator}/u.test(emoji)) {
+      // Separate unpaired regional indicators so consecutive letters do not form a flag.
+      const preceding = prefix.match(/\p{Regional_Indicator}+$/u)?.[0].length ?? 0;
+      if (preceding % 4 === 2) inserted = '\u200b' + inserted;
+      if (emoji.length === 2 && /^\p{Regional_Indicator}/u.test(suffix)) inserted += '\u200b';
+    }
+    const next = prefix + inserted + suffix;
+    if (next.length > el.maxLength) return;
+    const pos = start + inserted.length;
+    emojiCaret.current = pos;
+    setText(next);
+    setCaret(pos);
+    setPick(0);
+    if (emojiMode !== 'hover') setEmojiMode(null);
+    el.focus({ preventScroll: true });
+    onEmojiPick?.(emoji);
+    onTyping?.();
+  };
   const [photos, setPhotos] = useState<Pending[]>([]);
   const photosRef = useRef(photos);
   photosRef.current = photos;
@@ -154,7 +274,8 @@ export function Composer({
   };
   const shownPhotos = allowPhotos ? photos : [];
   const uploading = shownPhotos.some((p) => !p.att);
-  const canSend = !uploading && (!!text.trim() || shownPhotos.length > 0);
+  const showSend = !!text.trim() || shownPhotos.length > 0;
+  const canSend = !uploading && showSend;
   useEffect(() => {
     onDraft?.(text);
   }, [text]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -171,8 +292,10 @@ export function Composer({
   const submit = () => {
     if (!canSend) return;
     const ids = shownPhotos.map((p) => p.att!.id);
-    if (!onSend(text, ids)) return;
+    if (!onSend(text, ids, inputRef.current ?? undefined)) return;
+    cancelEmojiHover();
     setText('');
+    setEmojiMode(null);
     if (ids.length) {
       shownPhotos.forEach((p) => URL.revokeObjectURL(p.preview));
       setPhotos([]);
@@ -332,6 +455,7 @@ export function Composer({
     <form
       ref={formRef}
       className={returning ? 'composer composer-return' : 'composer'}
+      data-emoji-open={emojiOpen ? '' : undefined}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -398,6 +522,15 @@ export function Composer({
         onPointerDown={(e) => {
           if (disabled || (e.target as Element).closest('button, .composer-bar, .composer-photos')) return;
           liftPointerDown(e.nativeEvent, e.currentTarget);
+        }}
+        onClick={(e) => {
+          if ((e.target as Element).closest('textarea, button, .composer-bar, .composer-photos')) return;
+          const el = inputRef.current;
+          if (!el || el.disabled) return;
+          const end = el.value.length;
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(end, end);
+          setCaret(end);
         }}>
         {bar}
         {shownPhotos.length > 0 && (
@@ -479,22 +612,53 @@ export function Composer({
           />
         </div>
         <button
+          ref={emojiButton}
           type="button"
           className="icon-btn composer-emoji"
           title={t('Смайлик')}
+          aria-label={t('Смайлик')}
+          aria-expanded={emojiOpen}
+          aria-controls={emojiOpen ? emojiPanelId : undefined}
           disabled={disabled}
-          onPointerDown={(e) => e.preventDefault()}
-          onClick={() => {
-            const e = EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
-            if (!text.trim() && !shownPhotos.length) onSend(e, []);
-            else setText((t) => t + e);
+          onPointerMove={(e) => {
+            if (e.pointerType !== 'mouse' || e.buttons || disabled || emojiMode) return;
+            const { clientX: x, clientY: y, currentTarget: button } = e;
+            const pending = pendingEmojiHover.current;
+            if (pending) {
+              pending.x = x;
+              pending.y = y;
+              return;
+            }
+            // Layout shifts can move the button under a stationary mouse after sending.
+            const timer = window.setTimeout(() => {
+              const pointer = pendingEmojiHover.current;
+              pendingEmojiHover.current = null;
+              if (pointer && !button.disabled && button.contains(document.elementFromPoint(pointer.x, pointer.y))) {
+                setEmojiMode((mode) => mode ?? 'hover');
+              }
+            }, EMOJI_HOVER_OPEN_MS);
+            pendingEmojiHover.current = { x, y, timer };
+          }}
+          onPointerLeave={cancelEmojiHover}
+          onPointerCancel={cancelEmojiHover}
+          onPointerDown={(e) => {
+            cancelEmojiHover();
+            emojiTouch.current = e.pointerType === 'touch';
+            e.preventDefault();
+          }}
+          onClick={(e) => {
+            cancelEmojiHover();
+            if (e.detail === 0) setEmojiMode((mode) => mode === 'keyboard' ? null : 'keyboard');
+            else if (emojiTouch.current) setEmojiMode((mode) => mode === 'touch' ? null : 'touch');
+            else setEmojiMode((mode) => mode ?? 'hover');
           }}
         >
           <Icon name="smile" />
         </button>
         <button
           type="submit"
-          className={'send-btn' + (text.trim() || shownPhotos.length ? ' show' : '')}
+          className={'send-btn' + (showSend ? ' show' : '')}
+          onPointerDown={(e) => { if (document.activeElement === inputRef.current) e.preventDefault(); }}
           title={uploading ? t('Фото ещё загружаются') : t('Отправить')}
           disabled={disabled || !canSend}
           tabIndex={canSend ? 0 : -1}
@@ -502,11 +666,16 @@ export function Composer({
           <Icon name="send" size={18} />
         </button>
       </div>
+      {emojiOpen && (
+        <div ref={emojiPanel} id={emojiPanelId} className="composer-emoji-zone" role="group" aria-label={t('Выбор смайлика')}>
+          <div className="composer-emoji-pop">
+            <EmojiPicker onPick={insertEmoji} preserveFocus />
+          </div>
+        </div>
+      )}
     </form>
   );
 }
-
-const EMOJIS = ['🙂', '🤡'];
 
 interface Pending {
   key: string;
