@@ -11,7 +11,7 @@ from backend.accounts.auth import SESSION_COOKIE, current_user, public_user, sam
 from backend.chat.messages import delete_room_data, reply_text, save_message_v2
 from backend.media.attachments import purge_s3_keys
 from backend.chat.presence import hub
-from backend.core.database import DIRECT_BLOCKED_ERROR, db, direct_chat_blocked, member_direct_chat, member_server
+from backend.core.database import DIRECT_BLOCKED_ERROR, db, direct_chat_blocked, member_direct_chat, member_server, server_banned
 from backend.core.http import json_body
 from backend.core.text import to_iso
 
@@ -34,6 +34,15 @@ async def direct_chat_events(websocket: WebSocket):
     watchers = hub.direct_watchers.setdefault(uid, set())
     watchers.add(websocket)
     try:
+        with closing(db()) as conn:
+            memberships = conn.execute(
+                "SELECT m.server_id, r.timeout_until FROM server_members m LEFT JOIN server_member_restrictions r "
+                "ON r.server_id = m.server_id AND r.user_id = m.user_id WHERE m.user_id = ?", (uid,),
+            ).fetchall()
+        await websocket.send_json({
+            "type": "server-memberships",
+            "timeouts": {m["server_id"]: m["timeout_until"] for m in memberships},
+        })
         await hub.join_presence(websocket, user["username"], websocket.query_params.get("hidden") == "1")
         await restore_calls(uid, websocket, websocket.query_params.get("resumeCall"))
         while True:
@@ -262,6 +271,9 @@ async def invite_friend(server_id: str, room: str, request: Request):
         chat = member_direct_chat(conn, user["id"], room)
         if not chat:
             return JSONResponse({"error": "Личный чат не найден"}, status_code=404)
+        peer_id = chat["second_id"] if chat["first_id"] == user["id"] else chat["first_id"]
+        if server_banned(conn, server_id, peer_id):
+            return JSONResponse({"error": "Пользователь заблокирован на этом сервере"}, status_code=403)
         if direct_chat_blocked(conn, chat):
             return JSONResponse({"error": DIRECT_BLOCKED_ERROR}, status_code=403)
         link = str(request.base_url.replace(path=f"/servers/{server_id}"))
@@ -292,6 +304,8 @@ async def send_server_invite(server_id: str, request: Request):
         if not peer:
             return JSONResponse({"error": "Пользователь не найден"}, status_code=404)
         peer_id = peer["id"]
+        if server_banned(conn, server_id, peer_id):
+            return JSONResponse({"error": "Пользователь заблокирован на этом сервере"}, status_code=403)
         if server["private"] and member_server(conn, peer_id, server_id):
             return JSONResponse({"error": "Пользователь уже состоит на сервере"}, status_code=409)
         if direct_chat_blocked(conn, {"first_id": uid, "second_id": peer_id}):

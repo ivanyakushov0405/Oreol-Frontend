@@ -1,5 +1,5 @@
 import { Icon } from '../../shared/icons';
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { systemTheme, type AppState, type ThemePref } from '../../app/useAppState';
 import { AccountEdit, AccountView } from './AccountSettings';
@@ -91,27 +91,97 @@ function BlockedUsers({ notify }: { notify: AppState['notify'] }) {
   const { blockedUsers, blockedError, refreshFriends, setUserBlocked } = useDirectChats();
   const [unblocking, setUnblocking] = useState<string>();
   return <section className="card friend-card">
-    <h2>{t('Заблокированные')}</h2>
+    <h2>{t('Список заблокированных')}</h2>
     {blockedError ? <div className="empty-state" role="alert">
       <span>{blockedError}</span>
       <button type="button" className="btn btn-secondary" onClick={refreshFriends}>{t('Повторить')}</button>
     </div> : !blockedUsers ? <p className="hint" role="status">{t('Загружаем список заблокированных…')}</p>
-      : !blockedUsers.length ? <p className="hint">{t('Здесь пока никого нет.')}</p>
-      : blockedUsers.map((user) => <div key={user.username} className="friend-row">
-        <div className="direct-peer blocked-peer">
-          <Avatar name={user.username} size={36} />
-          <span className="direct-peer-info"><b>{user.displayName}</b><span className="direct-peer-preview">@{user.username}</span></span>
-        </div>
-        <button type="button" className="btn btn-secondary" disabled={unblocking !== undefined} onClick={async () => {
-          setUnblocking(user.username);
-          try {
-            await setUserBlocked(user.username, false);
-          } catch (error) {
-            notify((error as Error).message, 'error');
-          } finally { setUnblocking(undefined); }
-        }}><Icon name="shield" size={20} />{t('Разблокировать')}</button>
-      </div>)}
+      : !blockedUsers.length ? <div className="blocked-users-empty" role="status">
+        <span className="blocked-users-empty-icon"><Icon name="block" size={20} /></span>
+        <span>{t('Нет заблокированных пользователей')}</span>
+      </div> : <ul className="blocked-users-list" aria-label={t('Список заблокированных')}>
+        {blockedUsers.map((user) => <li key={user.username} className="friend-row">
+          <div className="direct-peer blocked-peer">
+            <Avatar name={user.username} size={36} />
+            <span className="direct-peer-info"><b>{user.displayName}</b><span className="direct-peer-preview">@{user.username}</span></span>
+          </div>
+          <button type="button" className="btn btn-secondary" disabled={unblocking !== undefined} onClick={async () => {
+            setUnblocking(user.username);
+            try {
+              await setUserBlocked(user.username, false);
+            } catch (error) {
+              notify((error as Error).message, 'error');
+            } finally { setUnblocking(undefined); }
+          }}><Icon name="shield" size={20} />{t('Разблокировать')}</button>
+        </li>)}
+      </ul>}
   </section>;
+}
+
+function NotificationOption({ label, description, on = false, change, disabled }: {
+  label: string;
+  description: string;
+  on?: boolean;
+  change?: (on: boolean) => void;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  return <div className="row-between">
+    <div>
+      <h4 id={id}>{label}</h4>
+      <p className="hint" id={`${id}-hint`}>{description}</p>
+    </div>
+    <Toggle on={on} onChange={change} disabled={disabled || !change} labelledBy={id} describedBy={`${id}-hint`} />
+  </div>;
+}
+
+function NotificationSettings({ app }: { app: AppState }) {
+  const id = useId();
+  const [saving, setSaving] = useState(false);
+  const doNotDisturb = app.status === 'dnd';
+  const statusFlash = useRef({ on: doNotDisturb, count: 0 });
+  if (statusFlash.current.on !== doNotDisturb) {
+    statusFlash.current = { on: doNotDisturb, count: statusFlash.current.count + 1 };
+  }
+  const flash = statusFlash.current.count;
+  const dotClass = 'acct-dot status-dnd' + (flash ? ' dot-pop' : '');
+  const [hintStart, hintEnd] = t('Включает статус {status} и отключает звуки и плашки уведомлений.').split('{status}');
+  const optionsClass = 'sub-settings' + (doNotDisturb ? ' off' : '');
+  return <>
+    <section className="card notification-settings">
+      <div className="row-between">
+        <div className="notification-dnd">
+          <span key={flash} className={dotClass} aria-hidden="true" />
+          <div>
+            <h3 id={id}>{t('Отключить все уведомления')}</h3>
+            <p className="hint" id={`${id}-hint`}>{hintStart}<span className="notification-dnd-status">
+              <span key={flash} className={dotClass} aria-hidden="true" />{t('«Не беспокоить»')}
+            </span>{hintEnd}</p>
+          </div>
+        </div>
+        <Toggle on={doNotDisturb} disabled={saving} labelledBy={id} describedBy={`${id}-hint`} onChange={async (on) => {
+          setSaving(true);
+          try { await app.setDoNotDisturb(on); }
+          finally { setSaving(false); }
+        }} />
+      </div>
+      <div className={optionsClass} role="group" aria-label={t('Способы получения')}>
+        <NotificationOption label={t('Плашки в приложении')} description={t('Показывать новые сообщения поверх открытого экрана.')}
+          on={app.inAppAlerts} change={app.setInAppAlerts} disabled={doNotDisturb} />
+        <NotificationOption label={t('На рабочем столе')} description={t('Системные уведомления, когда приложение свёрнуто. Скоро будет.')} />
+        <NotificationOption label={t('По электронной почте')} description={t('Уведомления на почту вашего аккаунта. Скоро будет.')} />
+      </div>
+    </section>
+    <section className="card notification-settings" aria-labelledby={`${id}-types`}>
+      <h3 id={`${id}-types`}>{t('Типы уведомлений')}</h3>
+      <p className="hint">{t('Скоро будет')}</p>
+      <div className={optionsClass}>
+        <NotificationOption label={t('Реакции на мои сообщения')} description={t('Когда кто-то ставит реакцию на ваше сообщение.')} />
+        <NotificationOption label={t('Друзья начинают стрим на сервере')} description={t('Когда друг начинает демонстрацию экрана на сервере.')} />
+        <NotificationOption label={t('Друзья собираются на сервере')} description={t('Когда друзья собираются в голосовом канале.')} />
+      </div>
+    </section>
+  </>;
 }
 
 export function UserSettingsBody({
@@ -264,7 +334,7 @@ export function UserSettingsBody({
     case 'privacy':
       return <Soon title={t('Конфиденциальность')} />;
     case 'notifications':
-      return <Soon title={t('Уведомления')} />;
+      return <NotificationSettings app={app} />;
     case 'blocked':
       return <BlockedUsers notify={app.notify} />;
   }

@@ -51,7 +51,7 @@ export function SettingsScreen<T extends string>({
   return (
     <div className={'settings' + (closing ? ' closing' : '')}>
       {(nav.length > 0 || footer) && <nav className="settings-nav glass">
-        <div className="overline">{overline}</div>
+        <div className="overline settings-nav-title" title={overline}>{overline}</div>
         {nav.map((n, i) => (
           <Fragment key={n.id}>
             {n.group && <div className="overline">{n.group}</div>}

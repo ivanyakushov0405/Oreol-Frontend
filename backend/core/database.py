@@ -274,6 +274,19 @@ def init_servers_db():
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             PRIMARY KEY (server_id, user_id)
         );
+        CREATE TABLE IF NOT EXISTS server_bans (
+            server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            PRIMARY KEY (server_id, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS server_member_restrictions (
+            server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            timeout_until INTEGER,
+            voice_muted INTEGER NOT NULL DEFAULT 0,
+            voice_deafened INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (server_id, user_id)
+        );
         CREATE TABLE IF NOT EXISTS server_personal_invites (
             server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -421,6 +434,8 @@ def restore_legacy_welcome_data(conn):
 
 
 def add_server_member(conn, server_id: str, user_id: int):
+    if server_banned(conn, server_id, user_id):
+        return None
     added = conn.execute(
         "INSERT OR IGNORE INTO server_members (server_id, user_id) VALUES (?, ?)", (server_id, user_id)
     ).rowcount
@@ -462,6 +477,40 @@ def remove_server_member(conn, server, user_id: int) -> bool:
     return bool(conn.execute(
         "DELETE FROM server_members WHERE server_id = ? AND user_id = ?", (server_id, user_id)
     ).rowcount)
+
+
+def server_banned(conn, server_id: str, user_id: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM server_bans WHERE server_id = ? AND user_id = ?", (server_id, user_id)
+    ).fetchone() is not None
+
+
+CHAT_TIMEOUT_ERROR = "Вам временно запрещено отправлять сообщения на этом сервере"
+
+
+def chat_timeout(conn, channel, user_id: int) -> int | None:
+    if "server_id" not in channel.keys():
+        return None
+    member = conn.execute(
+        "SELECT timeout_until FROM server_member_restrictions WHERE server_id = ? AND user_id = ? "
+        "AND timeout_until > unixepoch()", (channel["server_id"], user_id),
+    ).fetchone()
+    return member["timeout_until"] if member else None
+
+
+def set_member_restriction(conn, server_id: str, user_id: int, column: str, value):
+    conn.execute(
+        f"INSERT INTO server_member_restrictions (server_id, user_id, {column}) VALUES (?, ?, ?) "
+        f"ON CONFLICT(server_id, user_id) DO UPDATE SET {column} = excluded.{column}",
+        (server_id, user_id, value),
+    )
+
+
+def voice_restrictions(conn, server_id: str, user_id: int):
+    return conn.execute(
+        "SELECT voice_muted, voice_deafened FROM server_member_restrictions WHERE server_id = ? AND user_id = ?",
+        (server_id, user_id),
+    ).fetchone() or (False, False)
 
 
 def member_server(conn, user_id: int, server_id: str):

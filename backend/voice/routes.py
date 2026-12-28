@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from datetime import timedelta
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -8,13 +9,14 @@ from livekit import api
 
 from backend.accounts.auth import current_user, unauthorized, user_by_token
 from backend.core.config import LK_API_KEY, LK_API_SECRET, LK_API_URL, LK_SERVER_URL
-from backend.core.database import db, member_server, member_voice
+from backend.core.database import db, member_server, member_voice, voice_restrictions
 
 from backend.voice.direct_calls import calls, rooms
 
 router = APIRouter()
 
 VOICE_STARTED_ATTRIBUTE = "voiceStartedAt"
+NON_MIC_SOURCES = ["camera", "screen_share", "screen_share_audio"]
 
 
 def participant_voice_start(participant) -> int | None:
@@ -77,6 +79,10 @@ async def rooms_participants(room_names: list[str]) -> dict[str, list]:
                     "name": p.name or p.identity,
                     "isMuted": is_participant_muted(p),
                     "deafened": is_participant_deafened(p),
+                    "serverMuted": not p.permission.can_publish or (
+                        bool(p.permission.can_publish_sources) and api.TrackSource.MICROPHONE not in p.permission.can_publish_sources
+                    ),
+                    "serverDeafened": not p.permission.can_subscribe,
                     "camera": has_live_track(p, 1),
                     "screen": has_live_track(p, 3),
                     "startedAt": session_start,
@@ -146,6 +152,7 @@ async def api_token(request: Request):
         return unauthorized()
     data = await request.json()
     username = row["username"]
+    muted = deafened = False
     if str(data.get("server") or "").startswith("call-"):
         call = calls.get(row["id"])
         if not call or call.id != data["server"] or call.room != data.get("channel"):
@@ -154,17 +161,12 @@ async def api_token(request: Request):
     else:
         conn = db()
         channel = member_voice(conn, row["id"], str(data.get("server") or ""), str(data.get("channel") or "") or None)
+        if channel:
+            muted, deafened = voice_restrictions(conn, channel["server_id"], row["id"])
         conn.close()
         if not channel:
             return JSONResponse({"error": "Голосовой канал не найден"}, status_code=403)
         room = channel["lk_room"]
-    grant = api.VideoGrants(
-        room_join=True,
-        room=room,
-        can_publish=True,
-        can_subscribe=True,
-        can_update_own_metadata=True,  # the "deafened" flag travels in participant metadata
-    )
     attributes = {"device": "mobile" if data.get("device") == "mobile" else "desktop"}
     # A reload can replace a participant that is still in the room. Carry its session start only while it exists.
     if data.get("resume") is True and not room.startswith("call-"):
@@ -176,14 +178,31 @@ async def api_token(request: Request):
                 attributes[VOICE_STARTED_ATTRIBUTE] = str(started)
         except Exception:
             pass
-    token = (
+        conn = db()
+        channel = member_voice(conn, row["id"], channel["server_id"], channel["room"])
+        if channel:
+            muted, deafened = voice_restrictions(conn, channel["server_id"], row["id"])
+        conn.close()
+        if not channel:
+            return JSONResponse({"error": "Голосовой канал не найден"}, status_code=403)
+    grant = api.VideoGrants(
+        room_join=True,
+        room=room,
+        can_publish=True,
+        can_subscribe=not deafened,
+        can_publish_sources=NON_MIC_SOURCES if muted else None,
+        can_update_own_metadata=True,  # the "deafened" flag travels in participant metadata
+    )
+    access = (
         api.AccessToken(LK_API_KEY, LK_API_SECRET)
         .with_identity(username)
         .with_name(username)
         .with_grants(grant)
         .with_attributes(attributes)
-        .to_jwt()
     )
+    if not room.startswith("call-"):
+        access.with_ttl(timedelta(minutes=2))
+    token = access.to_jwt()
     VOICE_TOKEN_AT[username] = time.time()
     return {"token": token, "url": LK_SERVER_URL, "room": room, "serverTime": int(time.time() * 1000)}
 

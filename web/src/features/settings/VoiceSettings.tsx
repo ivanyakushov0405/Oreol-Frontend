@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Track } from 'livekit-client';
 import { canPickOutput, SENS_MAX, SENS_MIN, setAudioPrefs, useAudioPrefs } from '../../shared/audio/audioPrefs';
 import { playSound } from '../../shared/audio/sounds';
 import { Icon } from '../../shared/icons';
 import { MIC_TEST_EVENT } from '../voice/useVoice';
+import { createMicProcessor } from '../voice/micProcessor';
+import { createMicAudioContext, rancAvailable } from '../voice/rancMic';
+import { useRancStatus } from '../voice/rancStatus';
 import { Toggle } from './Toggle';
 import { Select } from '../../shared/ui/Select';
 import { t } from '../../shared/i18n';
@@ -98,21 +102,38 @@ function LevelMeter({ fill, threshold, active }: { fill: React.RefObject<HTMLDiv
 
 export function VoiceDevices() {
   const prefs = useAudioPrefs();
+  const rancId = useId();
+  const sensitivityId = useId();
+  const rancOn = rancAvailable && prefs.rancNoiseSuppression;
   const { devices, refresh } = useDevices();
   const [testing, setTesting] = useState(false);
+  const rancStatus = useRancStatus(testing);
+  const rancMessage = !rancAvailable ? t('Модель RANC недоступна') : !rancOn ? null : {
+    idle: t('Запустите проверку микрофона или включите микрофон в звонке'),
+    loading: t('Загрузка шумоподавления'),
+    waiting: t('Браузер приостановил обработку. Нажмите на страницу, чтобы продолжить'),
+    active: t('RANC обрабатывает звук'),
+    failed: t('RANC не запустился. Используется обычная обработка микрофона'),
+  }[rancStatus.phase];
+  const rancFailure = rancOn && rancStatus.phase === 'failed' ? {
+    audio: t('Аудиоконтекст'),
+    model: t('Загрузка модели'),
+    wasm: t('Загрузка и компиляция WebAssembly'),
+    worklet: t('Запуск аудиопроцессора'),
+    processing: t('Обработка звука'),
+  }[rancStatus.stage] : null;
   const testFill = useRef<HTMLDivElement>(null);
   const thresholdFill = useRef<HTMLDivElement>(null);
   const [err, setErr] = useState<string | null>(null);
   const needLabels = devices.length > 0 && devices.every((d) => !d.label);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const gainRef = useRef<GainNode | null>(null);
   // Phones only let an audio context run when it is started inside the tap: one made after the microphone prompt
   // stays suspended and the meter stood at zero. It is made on the tap and kept for the whole test.
   const acRef = useRef<AudioContext | null>(null);
   const startTest = () => {
     if (testing) return setTesting(false);
     try {
-      acRef.current ??= new AudioContext();
+      acRef.current ??= createMicAudioContext();
       void acRef.current.resume().catch(() => undefined);
     } catch {
       /* the effect makes one */
@@ -143,8 +164,7 @@ export function VoiceDevices() {
     }
     let alive = true;
     let stream: MediaStream | null = null;
-    let src: MediaStreamAudioSourceNode | null = null;
-    let gain: GainNode | null = null;
+    let destroyProcessor: (() => Promise<void>) | undefined;
     let raf = 0;
     const el = audioRef.current;
     (async () => {
@@ -166,29 +186,26 @@ export function VoiceDevices() {
         }
         refresh(); // Device labels are only available after permission is granted.
         setErr(null);
-        const ac = (acRef.current ??= new AudioContext());
+        const ac = (acRef.current ??= createMicAudioContext());
         if (ac.state !== 'running') await ac.resume().catch(() => undefined);
+        if (!alive) return;
         const an = ac.createAnalyser();
         an.fftSize = 1024;
-        gain = ac.createGain();
-        const dest = ac.createMediaStreamDestination();
-        gainRef.current = gain;
-        gain.gain.value = getPrefs().inputVolume;
-        src = ac.createMediaStreamSource(stream);
-        src.connect(gain);
-        // The sound goes through the analyser: Safari leaves a branch that leads nowhere unprocessed and the meter read silence.
-        gain.connect(an);
-        an.connect(dest);
-        const buf = new Uint8Array(an.fftSize);
+        const processor = createMicProcessor(an);
+        await processor.init({ kind: Track.Kind.Audio, track: stream.getAudioTracks()[0]!, audioContext: ac });
+        if (!alive) {
+          await processor.destroy();
+          return;
+        }
+        destroyProcessor = () => processor.destroy();
+        const buf = new Float32Array(an.fftSize);
         let smooth = -100;
         const loop = () => {
-          an.getByteTimeDomainData(buf);
+          an.getFloatTimeDomainData(buf);
           let sum = 0;
-          for (const sample of buf) {
-            const amplitude = (sample - 128) / 128;
-            sum += amplitude * amplitude;
-          }
-          const db = Math.max(-100, 10 * Math.log10(sum / buf.length || 1e-10));
+          for (const sample of buf) sum += sample * sample;
+          const volume = getPrefs().inputVolume;
+          const db = Math.max(-100, 10 * Math.log10(sum / buf.length * volume * volume || 1e-10));
           smooth = db > smooth ? db : smooth * 0.85 + db * 0.15; // Fast attack, slow release.
           const level = String(meterProgress(smooth));
           testFill.current?.style.setProperty('--mic-level', level);
@@ -198,7 +215,7 @@ export function VoiceDevices() {
         };
         loop();
         if (el) {
-          el.srcObject = dest.stream;
+          if (processor.processedTrack) el.srcObject = new MediaStream([processor.processedTrack]);
           el.volume = getPrefs().outputVolume;
           const sinkable = el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
           if (prefs.outputId && sinkable.setSinkId) await sinkable.setSinkId(prefs.outputId).catch(() => undefined);
@@ -224,16 +241,14 @@ export function VoiceDevices() {
       alive = false;
       cancelAnimationFrame(raf);
       stream?.getTracks().forEach((t) => t.stop());
-      src?.disconnect();
-      gain?.disconnect();
+      void destroyProcessor?.();
       if (el) el.srcObject = null;
     };
   }, [testing, prefs.inputId, prefs.outputId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (gainRef.current) gainRef.current.gain.value = prefs.inputVolume;
     if (audioRef.current) audioRef.current.volume = prefs.outputVolume;
-  }, [prefs.inputVolume, prefs.outputVolume]);
+  }, [prefs.outputVolume]);
 
   const askLabels = async () => {
     try {
@@ -312,16 +327,30 @@ export function VoiceDevices() {
       <div className="card">
         <div className="row-between">
           <div>
+            <h3 id={rancId}>{t('Шумоподавление RANC')}</h3>
+            <p id={rancId + '-hint'} className="hint" role="status" style={{ margin: 0 }}>
+              {rancMessage}
+              {rancFailure && rancStatus.phase === 'failed' && <><br />{rancFailure}{rancStatus.detail && ` · ${rancStatus.detail}`}</>}
+            </p>
+          </div>
+          <Toggle on={rancOn} onChange={(v) => setAudioPrefs({ rancNoiseSuppression: v })} disabled={!rancAvailable}
+            labelledBy={rancId} describedBy={rancMessage ? rancId + '-hint' : undefined} />
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="row-between">
+          <div>
             <h3>{t('Чувствительность ввода')}</h3>
             <p className="hint" style={{ margin: 0 }}>
               {prefs.autoSensitivity
-                ? t('Определяется автоматически, фоновый шум подавляет браузер')
-                : t('Звук тише порога не передаётся. Зелёная полоса: голос проходит')}
+                ? (rancOn ? t('Микрофон передаёт очищенный RANC звук без ручного порога') : t('Ручной порог отключён'))
+                : (rancOn ? t('Порог применяется к звуку после шумоподавления') : t('Звук тише порога не передаётся. Зелёная полоса: голос проходит'))}
             </p>
           </div>
           <div className="inline-toggle">
-            <span>{t('Автоматически')}</span>
-            <Toggle on={prefs.autoSensitivity} onChange={(v) => setAudioPrefs({ autoSensitivity: v })} />
+            <span id={sensitivityId}>{t('Автоматическая чувствительность')}</span>
+            <Toggle on={prefs.autoSensitivity} onChange={(v) => setAudioPrefs({ autoSensitivity: v })} labelledBy={sensitivityId} />
           </div>
         </div>
         <div className={'sens' + (prefs.autoSensitivity ? ' off' : '')}>
@@ -436,6 +465,7 @@ const SOUND_LIST = [
   ['share-on', 'Демонстрация'],
   ['share-off', 'Конец демонстрации'],
   ['incoming-call', 'Входящий звонок'],
+  ['message', 'Уведомление'],
 ] as const;
 
 export function SoundSettings() {
@@ -466,14 +496,17 @@ export function SoundSettings() {
             aria-label={t('Громкость звуков')}
           />
         </div>
-        <div className="sound-chips">
-          {SOUND_LIST.map(([id, label]) => (
-            <button key={id} type="button" className="btn btn-secondary btn-sm" disabled={!prefs.sounds} onClick={() => playSound(id)}>
-              <Icon name="voice" size={20} />
-              {t(label)}
-            </button>
-          ))}
-        </div>
+        <section className="sound-test">
+          <h4>{t('Протестировать звуки')}</h4>
+          <div className="sound-chips">
+            {SOUND_LIST.map(([id, label]) => (
+              <button key={id} type="button" className="btn btn-secondary btn-sm" disabled={!prefs.sounds} onClick={() => playSound(id)}>
+                <Icon name="voice" size={20} />
+                {t(label)}
+              </button>
+            ))}
+          </div>
+        </section>
       </div>
     </div>
   );

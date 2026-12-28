@@ -18,8 +18,9 @@ import { VoiceChannelRow } from './ChannelList';
 import { ServerPresenceCounts, ServerPrivacyLock } from './ServerCard';
 import { SCROLL_EDGE_FADE, useScrollEdgeFade } from '../../shared/ui/useScrollEdgeFade';
 import { ListContextMenu } from '../../shared/ui/ListContextMenu';
+import { SearchField } from '../../shared/ui/SearchField';
 import { ServerPreview } from './ServerPreview';
-import { ServerSearchField, ServerSearchResults } from './ServerSearch';
+import { ServerSearchResults } from './ServerSearch';
 import { haptic } from '../../shared/haptic';
 import { LONG_PRESS_MS } from '../chat/mentions';
 
@@ -176,7 +177,7 @@ export function Rail({
     skipClick.current = false;
     if (expanded && event.currentTarget.closest('[data-row-open]')) return;
     const touch = event.pointerType === 'touch' || event.pointerType === 'pen';
-    if (!touch && !canReorder) return;
+    if (!expanded && !touch && !canReorder) return;
     if (!touch) event.preventDefault();
     const avatar = event.currentTarget;
     const { pointerId, clientX, clientY } = event;
@@ -269,9 +270,9 @@ export function Rail({
         setFoldingVoice(null);
         if (touch) haptic();
       }
-      if (!touch) beginMove();
+      if (!touch && !expanded) beginMove();
       if (queuedMove) move(queuedMove);
-      else if (touch) openMenu(id, avatar, clientX, clientY, true);
+      else if (touch || expanded) openMenu(id, avatar, clientX, clientY, touch);
     };
     const timer = window.setTimeout(() => {
       held = true;
@@ -281,7 +282,7 @@ export function Rail({
         pendingVoice.current = { fold, start: activateHold };
         setFoldingVoice(id);
       } else activateHold();
-    }, expanded && touch ? LONG_PRESS_MS : RAIL_HOLD_MS);
+    }, expanded ? LONG_PRESS_MS : RAIL_HOLD_MS);
     const wantsMove = (e: PointerEvent) => {
       const vertical = Math.abs(e.clientY - clientY);
       return canReorder && vertical >= 10 && vertical >= Math.abs(e.clientX - clientX);
@@ -294,8 +295,7 @@ export function Rail({
       }
       if (e.cancelable) e.preventDefault();
       if (!ready) {
-        if (!touch || wantsMove(e)) queuedMove = e;
-        else queuedMove = undefined;
+        queuedMove = wantsMove(e) ? e : undefined;
         return;
       }
       const list = listRef.current;
@@ -341,7 +341,7 @@ export function Rail({
       dragCleanup.current = () => {};
       observer?.disconnect();
       delete gapFollower?.dataset.serverGapEdge;
-      if (held && !ready && commit && touch && !queuedMove) {
+      if (held && !ready && commit && !queuedMove) {
         released = true;
         dragCleanup.current = closeMenu;
         return;
@@ -443,7 +443,7 @@ export function Rail({
           <h3><Icon name="servers" size={20} />{t('Мои сервера')}</h3>
           {createButton}
         </div>
-        <ServerSearchField value={query} onChange={(value) => {
+        <SearchField label={t('Поиск серверов по названию')} maxLength={48} value={query} onChange={(value) => {
           if (listState) listState.query = value;
           setQuery(value);
         }} />
@@ -501,6 +501,7 @@ export function Rail({
               <span className="server-list-name">
                 {s.private && <ServerPrivacyLock size={18} />}
                 <span>{s.name}</span>
+                {muted && <span className="srv-muted" title={t('Уведомления выключены')}><Icon name="bell-off" size={17} /></span>}
               </span>
               <ServerPresenceCounts voice={n} online={online} total={total} />
             </span>

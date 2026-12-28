@@ -60,7 +60,7 @@ function titleAlert(line: string) {
 }
 document.addEventListener('visibilitychange', paintTitle);
 
-/** Keeps the title count equal to the unread total of all my servers. */
+/** Uses the same unread count as the notification badges. */
 export function useTitleCount(n: number) {
   useEffect(() => {
     tabTitle.count = n;
@@ -74,13 +74,26 @@ const MAX = 3;
 
 export function MessageAlerts({ app }: { app: AppState }) {
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  const doNotDisturb = app.status === 'dnd';
+  const showBanners = app.inAppAlerts && !doNotDisturb;
   const mutedRooms = useMutedRooms();
   const { chats, select } = useDirectChats();
   const directUnread = chats.reduce((count, chat) => count + (mutedRooms.has(chat.room) ? 0 : chat.unread ?? 0), 0);
-  useTitleCount(app.servers.reduce((n, server) => n + serverUnreadCount(app, server, mutedRooms), directUnread));
+  useTitleCount(app.servers.reduce((n, server) => mutedRooms.has(serverMuteKey(server.id))
+    ? n : n + serverUnreadCount(app, server, mutedRooms), directUnread));
   const seen = useRef(new Set<string>());
   const appRef = useRef(app);
   appRef.current = app;
+  useEffect(() => {
+    if (!showBanners) setAlerts([]);
+  }, [showBanners]);
+  useEffect(() => {
+    if (!doNotDisturb) return;
+    window.clearInterval(tabTitle.timer);
+    tabTitle.timer = 0;
+    tabTitle.line = '';
+    paintTitle();
+  }, [doNotDisturb]);
 
   useEffect(() => {
     const onNew = (e: Event) => {
@@ -91,27 +104,29 @@ export function MessageAlerts({ app }: { app: AppState }) {
       if (seen.current.has(id)) return;
       seen.current.add(id);
       if (seen.current.size > 500) seen.current = new Set([...seen.current].slice(-200));
-      if (!isUnreadMessage(m, app.name) || isWatching(room)) return;
+      if (app.status === 'dnd' || !isUnreadMessage(m, app.name) || isWatching(room)) return;
       const server = app.servers.find((x) => x.channels.some((c) => c.room === room));
       const channel = server?.channels.find((c) => c.room === room);
       const direct = room.startsWith('dm-');
       const welcomeAuthor = m.serverAuthor?.id && m.serverAuthor.channelId ? m.serverAuthor : undefined;
       if (!direct && (!server || !channel) && !welcomeAuthor) return;
       if (channel?.kind === 'voice' && (app.voice.state !== 'connected' || app.voice.server !== server?.id || app.voice.channel !== room)) return;
-      const mention = !direct && messageMentionsMe(m, handleOf(app.name), app.name);
       const serverId = server?.id ?? welcomeAuthor?.id;
-      if (!mention && (isMuted(room) || (serverId && isMuted(serverMuteKey(serverId))))) return;
+      if (serverId && isMuted(serverMuteKey(serverId))) return;
+      const mention = !direct && messageMentionsMe(m, handleOf(app.name), app.name);
+      if (!mention && isMuted(room)) return;
       playSound(mention ? 'mention' : 'message');
-      const where = channel && server
-        ? (channel.kind === 'voice' ? t('Чат «{0}»', { 0: channel.name }) : `#${channel.name}`) + ' · ' + server.name
-        : welcomeAuthor ? '#' + (welcomeAuthor.channelName || t('Новые участники')) + ' · ' + welcomeAuthor.name : t('Личные сообщения');
-      const path = channel && server ? paths.channel(server.id, channel.id, channel.kind === 'voice') : welcomeAuthor ? paths.channel(welcomeAuthor.id!, welcomeAuthor.channelId!) : paths.chats();
       const pinned = m.reply && 'content' in m.reply ? (m.reply.content || '').trim() : '';
       const text = m.sys === 'member-joined' ? t('{0} вступил(а) на сервер', { 0: m.content })
         : m.sys === 'member-left' ? t('{0} покинул(а) сервер', { 0: m.content })
           : m.sys === 'pin' ? t('Закрепил(а): {0}', { 0: pinned || t('сообщение') }) : previewText(m).trim() || t('Вложение');
-      const photo = m.sys === 'pin' ? (m.reply && 'photo' in m.reply ? m.reply.photo : null) : firstPhotoUrl(m.attachments);
       titleAlert(`${m.serverAuthor?.name ?? displayNameOf(m.user)}: ${text}`);
+      if (!app.inAppAlerts) return;
+      const where = channel && server
+        ? (channel.kind === 'voice' ? t('Чат «{0}»', { 0: channel.name }) : `#${channel.name}`) + ' · ' + server.name
+        : welcomeAuthor ? '#' + (welcomeAuthor.channelName || t('Новые участники')) + ' · ' + welcomeAuthor.name : t('Личные сообщения');
+      const path = channel && server ? paths.channel(server.id, channel.id, channel.kind === 'voice') : welcomeAuthor ? paths.channel(welcomeAuthor.id!, welcomeAuthor.channelId!) : paths.chats();
+      const photo = m.sys === 'pin' ? (m.reply && 'photo' in m.reply ? m.reply.photo : null) : firstPhotoUrl(m.attachments);
       setAlerts((a) =>
         [...a.filter((x) => x.key !== room), { key: room, user: m.user, text, where, path, mention, photo, serverAuthor: m.serverAuthor }].slice(-MAX),
       );
@@ -130,6 +145,7 @@ export function MessageAlerts({ app }: { app: AppState }) {
     window.dispatchEvent(new PopStateEvent('popstate'));
   };
 
+  if (!showBanners) return null;
   return (
     <div className="msg-alerts" aria-live="polite">
       {alerts.map((al) => (

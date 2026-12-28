@@ -72,6 +72,12 @@ export const SERVER_DELETED = 'oreol:server-deleted';
 export const SERVER_LEFT = 'oreol:server-left';
 export const SERVER_MEMBER_REMOVED = 'oreol:server-member-removed';
 export const SERVER_NICKNAME_CHANGED = 'oreol:server-nickname-changed';
+export const SERVER_MEMBERSHIPS = 'oreol:server-memberships';
+export const SERVER_REMOVED = 'oreol:server-removed';
+export const SERVER_TIMEOUT = 'oreol:server-timeout';
+export const VOICE_MODERATED = 'oreol:voice-moderated';
+export type ServerTimeout = { serverId: string; username: string; timeoutUntil: number | null };
+export type VoiceModeration = { serverId: string; source: string; destination?: string };
 export type ServerMemberRemoved = { serverId: string; username: string };
 export type ServerNicknameChange = { serverId: string; username: string; nickname: string };
 
@@ -103,8 +109,12 @@ export interface ChatMessage {
   reactions?: Reaction[];
 }
 
+export function isMembershipMessage(m: Pick<ChatMessage, 'sys'>) {
+  return m.sys === 'member-joined' || m.sys === 'member-left';
+}
+
 export function isUnreadMessage(m: Pick<ChatMessage, 'sys' | 'user'>, me: string) {
-  return m.user !== me && (!m.sys || m.sys === 'pin' || m.sys === 'member-joined' || m.sys === 'member-left' || m.sys === 'server-welcome');
+  return m.user !== me && (!m.sys || m.sys === 'pin' || isMembershipMessage(m) || m.sys === 'server-welcome');
 }
 
 export interface Reaction {

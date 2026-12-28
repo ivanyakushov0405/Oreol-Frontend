@@ -295,6 +295,8 @@ async def account_delete(request: Request):
     conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM server_members WHERE user_id = ?", (row["id"],))
     conn.execute("DELETE FROM server_members_opt_out WHERE user_id = ?", (row["id"],))
+    conn.execute("DELETE FROM server_bans WHERE user_id = ?", (row["id"],))
+    conn.execute("DELETE FROM server_member_restrictions WHERE user_id = ?", (row["id"],))
     conn.execute(
         "DELETE FROM server_personal_invites WHERE user_id = ? OR server_id IN (SELECT id FROM servers WHERE owner_id = ?)",
         (row["id"], row["id"]),

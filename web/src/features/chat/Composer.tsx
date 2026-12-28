@@ -5,6 +5,7 @@ import { fileSize, handleOf, MENTION_ALL, MAX_FILE_MB, MAX_PHOTO_MB, MAX_PHOTOS,
 import { Avatar } from '../../shared/ui/Avatar';
 import { DisplayName } from '../members/Nick';
 import { MENTION_EVENT } from './mentions';
+import { MessageTimeoutClock } from './messageTimeout';
 import { t } from '../../shared/i18n';
 import { liftPointerDown, springPointerDown, springPress } from '../../shared/ui/press';
 import { EmojiPicker } from './EmojiPicker';
@@ -41,6 +42,7 @@ export function Composer({
   onTyping,
   onEmojiPick,
   disabled,
+  timeoutUntil,
   bar,
   seed,
   onCancel,
@@ -59,6 +61,7 @@ export function Composer({
   onTyping?: () => void;
   onEmojiPick?: (emoji: string) => void;
   disabled?: boolean;
+  timeoutUntil?: number;
   bar?: ReactNode;
   seed?: { key: number; text: string | null } | null;
   onCancel?: () => void;
@@ -290,7 +293,7 @@ export function Composer({
     }
   }, [seed?.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = () => {
-    if (!canSend) return;
+    if (disabled || !canSend) return;
     const ids = shownPhotos.map((p) => p.att!.id);
     if (!onSend(text, ids, inputRef.current ?? undefined)) return;
     cancelEmojiHover();
@@ -464,7 +467,7 @@ export function Composer({
       <button
         type="button"
         className="round"
-        title={allowPhotos ? t('Прикрепить фото, видео или файл') : t('Вложения нельзя добавить при правке')}
+        title={allowPhotos ? t('Прикрепить фото, видео или файл') : disabled ? undefined : t('Вложения нельзя добавить при правке')}
         disabled={!allowPhotos || photos.length >= MAX_PHOTOS}
         onPointerDown={(e) => springPointerDown(e, e.currentTarget)}
         onClick={(e) => {
@@ -479,12 +482,13 @@ export function Composer({
         type="file"
         multiple
         hidden
+        disabled={!allowPhotos}
         onChange={(e) => {
           addFiles(Array.from(e.target.files ?? []));
           e.target.value = '';
         }}
       />
-      {hits.length > 0 && (
+      {!disabled && hits.length > 0 && (
         <div className="mention-pop" role="listbox" aria-label={t('Кого упомянуть')}>
           {hits.map((n, i) => (
             <button
@@ -558,8 +562,10 @@ export function Composer({
           </div>
         )}
         <div className="composer-text">
-          <div className="composer-text-measure" aria-hidden="true">{text}{(!text || text.endsWith('\n')) && '\u200b'}</div>
+          {timeoutUntil ? <MessageTimeoutClock key={timeoutUntil} until={timeoutUntil} />
+            : <div className="composer-text-measure" aria-hidden="true">{text}{(!text || text.endsWith('\n')) && '\u200b'}</div>}
           <textarea
+            hidden={!!timeoutUntil}
             rows={1}
             ref={inputRef}
             value={text}

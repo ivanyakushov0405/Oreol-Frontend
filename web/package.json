@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "livekit-client": "2.23.0",
+    "ranc-web": "file:vendor/ranc-web-0.2.0.tgz",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },

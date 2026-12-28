@@ -496,6 +496,8 @@ def delete_server_data(conn, server_id: str):
     conn.execute("DELETE FROM categories WHERE server_id = ?", (server_id,))
     conn.execute("DELETE FROM server_members WHERE server_id = ?", (server_id,))
     conn.execute("DELETE FROM server_members_opt_out WHERE server_id = ?", (server_id,))
+    conn.execute("DELETE FROM server_bans WHERE server_id = ?", (server_id,))
+    conn.execute("DELETE FROM server_member_restrictions WHERE server_id = ?", (server_id,))
     conn.execute("INSERT OR IGNORE INTO deleted_servers (server_id) VALUES (?)", (server_id,))
     conn.execute("DELETE FROM servers WHERE id = ?", (server_id,))
     return channels, members, deleted, orphans
@@ -782,13 +784,14 @@ async def server_nickname(server_id: str, request: Request):
 
 def server_member_rows(conn, srv):
     rows = conn.execute(
-        "SELECT u.*, m.joined_at, m.nickname FROM server_members m JOIN users u ON u.id = m.user_id "
+        "SELECT u.*, m.joined_at, m.nickname, r.timeout_until FROM server_members m JOIN users u ON u.id = m.user_id "
+        "LEFT JOIN server_member_restrictions r ON r.server_id = m.server_id AND r.user_id = m.user_id "
         "WHERE m.server_id = ? ORDER BY u.display_name COLLATE NOCASE",
         (srv["id"],),
     ).fetchall()
     statuses = hub.statuses()
     return [
             {**public_user(r), "joinedAt": to_iso(r["joined_at"]), "status": statuses.get(r["username"], "offline"),
-             "serverOwner": r["id"] == srv["owner_id"], "serverNickname": r["nickname"]}
+             "serverOwner": r["id"] == srv["owner_id"], "serverNickname": r["nickname"], "timeoutUntil": r["timeout_until"]}
             for r in rows
     ]

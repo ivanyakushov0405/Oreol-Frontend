@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from backend.media.attachments import MAX_PHOTOS, att_json, drop_attachments, purge_s3_keys
 from backend.accounts.auth import SESSION_COOKIE, current_user, same_origin, unauthorized, user_by_token
-from backend.core.database import db, direct_chat_blocked, member_chat, welcome_room
+from backend.core.database import CHAT_TIMEOUT_ERROR, chat_timeout, db, direct_chat_blocked, member_chat, welcome_room
 from backend.chat.messages import (
     MAX_REACTIONS_PER_USER,
     MSG_COLS,
@@ -50,12 +50,14 @@ async def api_ws(websocket: WebSocket, room: str):
     user = row["username"] if row else ""
     conn = db()
     channel = member_chat(conn, row["id"], room) if row else None
+    timeout_until = chat_timeout(conn, channel, row["id"]) if channel else None
     conn.close()
     if not channel:
         await websocket.close(code=4400)
         return
 
     uid = row["id"]
+    is_welcome = "server_id" in channel.keys() and room == welcome_room(channel["server_id"])
     history = get_history_v2(room, limit=101, user_id=uid)
     await websocket.send_json(
         {
@@ -65,8 +67,15 @@ async def api_ws(websocket: WebSocket, room: str):
             "pinned": get_pinned(room, uid),
             "reads": get_reads(room),
             "floor": join_floor(uid, room),
+            "timeoutUntil": timeout_until,
         }
     )
+    conn = db()
+    still_member = member_chat(conn, uid, room)
+    conn.close()
+    if not still_member:
+        await websocket.close(code=4404)
+        return
     await hub.join(websocket, room, user)
     try:
         while True:
@@ -75,15 +84,22 @@ async def api_ws(websocket: WebSocket, room: str):
                 data = json.loads(raw)
             except ValueError:
                 continue
+            if not isinstance(data, dict):
+                continue
             kind = data.get("type")
-            if kind in ("message", "edit", "react", "pin", "delete", "forward", "read"):
+            if kind in ("message", "edit", "react", "pin", "delete", "forward", "read", "typing"):
                 conn = db()
                 allowed = member_chat(conn, uid, room)
+                timeout_until = chat_timeout(conn, allowed, uid) if allowed and kind in ("message", "edit", "typing") else None
                 conn.close()
                 if not allowed:
                     await websocket.close(code=4404)
                     break
-            if "server_id" in channel.keys() and room == welcome_room(channel["server_id"]) and kind != "read":
+                if timeout_until:
+                    if kind != "typing":
+                        await websocket.send_json({"type": "chat-timeout", "timeoutUntil": timeout_until, "error": CHAT_TIMEOUT_ERROR})
+                    continue
+            if is_welcome and kind not in ("read", "react"):
                 continue
             if kind == "message":
                 content = clean_text(str(data.get("content", ""))).strip()[:MAX_MESSAGE_LEN]
@@ -125,7 +141,10 @@ async def api_ws(websocket: WebSocket, room: str):
                     continue
                 ids = as_ids(data.get("id"))
                 found = get_message(ids[0]) if ids else None
-                if found and found[0]["room"] == room and not found[0]["sys"]:
+                if found and found[0]["room"] == room and (
+                    found[0]["sys"] in ("member-joined", "member-left")
+                    or (not is_welcome and not found[0]["sys"])
+                ):
                     mid = found[0]["id"]
                     conn = chat_conn()
                     had = conn.execute(
@@ -197,7 +216,11 @@ async def api_ws(websocket: WebSocket, room: str):
                 target = str(data.get("to", ""))
                 conn = db()
                 allowed = member_chat(conn, uid, target)
+                timeout_until = chat_timeout(conn, allowed, uid) if allowed else None
                 conn.close()
+                if timeout_until:
+                    await websocket.send_json({"type": "chat-timeout", "error": CHAT_TIMEOUT_ERROR})
+                    continue
                 ids = as_ids(data.get("ids"))
                 if allowed and ids and not ("server_id" in allowed.keys() and target == welcome_room(allowed["server_id"])):
                     conn = chat_conn()

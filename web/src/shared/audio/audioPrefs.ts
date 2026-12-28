@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 export interface AudioPrefs {
   inputId: string;
   outputId: string;
+  rancNoiseSuppression: boolean;
   autoSensitivity: boolean;
   sensitivity: number;
   inputVolume: number;
@@ -21,6 +22,7 @@ export const SENS_MAX = -15;
 const DEFAULTS: AudioPrefs = {
   inputId: '',
   outputId: '',
+  rancNoiseSuppression: true,
   autoSensitivity: true,
   sensitivity: -50,
   sounds: true,
@@ -41,6 +43,7 @@ function load(): AudioPrefs {
       p.deafenShortcut ??= p.micShortcut === DEFAULTS.deafenShortcut ? null : DEFAULTS.deafenShortcut;
     }
     p.sensitivity = clamp(p.sensitivity, SENS_MIN, SENS_MAX);
+    if (typeof p.rancNoiseSuppression !== 'boolean') p.rancNoiseSuppression = DEFAULTS.rancNoiseSuppression;
     if (typeof p.micShortcut !== 'string') p.micShortcut = null;
     if (typeof p.deafenShortcut !== 'string') p.deafenShortcut = null;
     return p;

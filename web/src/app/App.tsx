@@ -18,8 +18,8 @@ import { OPEN_SERVER_INVITE } from '../features/servers/inviteLink';
 import { Desktop } from '../layout/desktop/Desktop';
 import { initialMobileServerChannelsOpen, Mobile } from '../layout/mobile/Mobile';
 import { api, clearUsers, hasSession, putUsers, SESSION_EXPIRED, setSession, type Me } from '../shared/api';
-import { localizeServer, SERVER_DELETED, SERVER_LEFT, SERVER_UPDATED, type Server } from '../shared/model';
-import { ConnBanner } from '../shared/ui/Toast';
+import { localizeServer, SERVER_DELETED, SERVER_LEFT, SERVER_REMOVED, SERVER_UPDATED, type Server } from '../shared/model';
+import { ConnBanner, useToast, type ToastKind } from '../shared/ui/Toast';
 import { Icon } from '../shared/icons';
 import { installSlidePick } from '../shared/slidePick';
 import { Backdrop } from './Backdrop';
@@ -58,8 +58,9 @@ function Shell(props: {
   themePref: ThemePref;
   setTheme: (t: ThemePref) => void;
   onCreateServer: () => void;
+  notify: (text: string, kind?: ToastKind) => void;
 }) {
-  const app = useAppState(props.me, props.servers, props.setMe, props.logout, props.theme, props.themePref, props.setTheme, props.initialMembers);
+  const app = useAppState(props.me, props.servers, props.setMe, props.logout, props.theme, props.themePref, props.setTheme, props.notify, props.initialMembers);
   const mobile = useIsMobile();
   useVoiceShortcuts(app.voice, !mobile);
   // A language switch re-renders everything below in place, so every label is read again.
@@ -83,7 +84,6 @@ function Shell(props: {
       <ServerNicknameDialog app={app} />
       <MessageAlerts app={app} />
       {app.connBanner && <ConnBanner text={app.connBanner} tone={app.connBanner.startsWith(t('Нет')) ? 'error' : 'warn'} />}
-      {app.toast}
     </DirectChatsProvider>
   );
 }
@@ -127,6 +127,7 @@ export default function App() {
 
 function AppScreens() {
   const mobile = useIsMobile();
+  const { toast, show } = useToast();
   const [linkedServer, setLinkedServer] = useState(() => authServerDestination()?.id);
   const [creating, setCreating] = useState(false);
   const [openedInvite, setOpenedInvite] = useState<string>();
@@ -174,13 +175,14 @@ function AppScreens() {
   // The server rejected the session (signed out elsewhere, account deleted): back to the login screen.
   useEffect(() => {
     const expired = () => {
+      show(null);
       setSession(false);
       clearUsers();
       setMe(null);
     };
     window.addEventListener(SESSION_EXPIRED, expired);
     return () => window.removeEventListener(SESSION_EXPIRED, expired);
-  }, []);
+  }, [show]);
   const [servers, setServers] = useState<Server[] | null>(null);
   const [shellVersion, setShellVersion] = useState(0);
   const [serversError, setServersError] = useState<string | null>(null);
@@ -203,6 +205,7 @@ function AppScreens() {
       .then((r) => {
         if (!active) return;
         if (r.initialMembers) putUsers(r.initialMembers.members);
+        setLinkedServer((id) => r.servers.some((server) => server.id === id) ? undefined : id);
         setInitialMembers(r.initialMembers);
         setServers(r.servers.map(localizeServer));
       })
@@ -215,22 +218,32 @@ function AppScreens() {
       setServers((list) => list && list.map((s) => (s.id === srv.id ? srv : s)));
     };
     window.addEventListener(SERVER_UPDATED, updated);
-    const deleted = (e: Event) => {
-      const id = (e as CustomEvent<string>).detail;
-      if (location.pathname.split('/')[2] === id && location.pathname.startsWith('/servers/')) {
+    const removeServer = (id: string) => {
+      setLinkedServer((linked) => linked === id ? undefined : linked);
+      setOpenedInvite((path) => path === `/api/servers/${id}/join` ? undefined : path);
+      const route = parseRoute(location.pathname);
+      if (route.name === 'server' && route.sid === id) {
         history.replaceState(null, '', '/');
         setShellVersion((version) => version + 1);
       }
       setServers((list) => list && list.filter((s) => s.id !== id));
     };
+    const deleted = (event: Event) => removeServer((event as CustomEvent<string>).detail);
     window.addEventListener(SERVER_DELETED, deleted);
     window.addEventListener(SERVER_LEFT, deleted);
+    const removed = (event: Event) => {
+      const { serverId, banned } = (event as CustomEvent<{ serverId: string; banned: boolean }>).detail;
+      removeServer(serverId);
+      show(banned ? t('Вы заблокированы на этом сервере') : t('Вас исключили с сервера'), 'error');
+    };
+    window.addEventListener(SERVER_REMOVED, removed);
     return () => {
       window.removeEventListener(SERVER_UPDATED, updated);
       window.removeEventListener(SERVER_DELETED, deleted);
       window.removeEventListener(SERVER_LEFT, deleted);
+      window.removeEventListener(SERVER_REMOVED, removed);
     };
-  }, []);
+  }, [show]);
   const sysTheme = useSystemTheme();
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const v = lsGet(LS_THEME);
@@ -271,6 +284,7 @@ function AppScreens() {
   };
   const logout = () => {
     void api('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    show(null);
     setSession(false);
     clearUsers();
     setMe(null);
@@ -314,7 +328,8 @@ function AppScreens() {
   };
   return (
     <>
-      <Shell key={`${me.id}-${shellVersion}`} me={me} servers={servers} initialMembers={shellVersion === 0 ? initialMembers : undefined} setMe={setMe} logout={logout} theme={theme} themePref={themePref} setTheme={setTheme} onCreateServer={() => setCreating(true)} />
+      <Shell key={`${me.id}-${shellVersion}`} me={me} servers={servers} initialMembers={shellVersion === 0 ? initialMembers : undefined} setMe={setMe} logout={logout} theme={theme} themePref={themePref} setTheme={setTheme} notify={show} onCreateServer={() => setCreating(true)} />
+      {toast}
       {creating && <CreateServerDialog onCreated={openServer} onClose={() => setCreating(false)} allowSearch={!mobile} />}
       {joinPath && <AcceptServerInvite key={joinPath} path={joinPath} onJoined={openServer} onClose={() => {
         if (!servers.length && !openedInvite) history.replaceState(null, '', mobile ? paths.servers() : '/');

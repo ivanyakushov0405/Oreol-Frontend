@@ -1,3 +1,4 @@
+import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import { ServerAvatarPhoto } from '../servers/ServerImages';
 import { handleOf, serverBackground, type ChatMessage, type WelcomePart } from '../../shared/model';
 import { t } from '../../shared/i18n';
@@ -15,17 +16,22 @@ export function welcomeParts(template: string, username: string, server: string,
   });
 }
 
-export function ServerMembershipMessage({ message }: { message: ChatMessage }) {
+export function ServerMembershipMessage({ message, press, reactions }: {
+  message: ChatMessage;
+  press?: ComponentPropsWithoutRef<'div'>;
+  reactions: ReactNode;
+}) {
   const showProfile = () => openProfile(message.user, { inChat: true });
   if (message.sys === 'member-left') {
     const text = t('{0} покинул(а) сервер', { 0: message.content });
-    return <div className="sys-row" data-mid={message.id}>
+    return <div className="sys-row membership-message" data-mid={message.id} {...press}>
       <button type="button" className="date-pill sys-note sn-one server-leave-note" title={text} onClick={showProfile}>
         <Icon name="logout" size={16} /><span className="sn-text">{text}</span>
       </button>
+      {reactions}
     </div>;
   }
-  return <div className="sys-row" data-mid={message.id}>
+  return <div className="sys-row membership-message" data-mid={message.id} {...press}>
     <button type="button" className="join-message-card" onClick={showProfile}>
       <Banner name={message.user} as="span" imageOnly fallbackBanner={message.joinBanner} aria-hidden="true" />
       <Avatar name={message.user} size={72} fallbackAvatar={message.joinAvatar} />
@@ -33,6 +39,7 @@ export function ServerMembershipMessage({ message }: { message: ChatMessage }) {
       <span className="join-message-handle">{handleOf(message.user)}</span>
       {message.welcomeData?.count != null && <span className="join-message-count">{t('Участник №{0}', { 0: message.welcomeData.count })}</span>}
     </button>
+    {reactions}
   </div>;
 }
 

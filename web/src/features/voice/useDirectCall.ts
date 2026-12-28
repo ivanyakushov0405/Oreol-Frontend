@@ -41,7 +41,7 @@ export function useDirectCall(app: AppState, socket: RefObject<WebSocket | null>
     setRooms(next);
   };
   const call = Object.values(rooms).find(joined);
-  const incomingCalls = Object.values(rooms).filter((item) => item.state === 'incoming' && !item.dismissed);
+  const incomingCalls = app.status === 'dnd' ? [] : Object.values(rooms).filter((item) => item.state === 'incoming' && !item.dismissed);
 
   const send = (action: string, room: string, id?: string) => {
     if (socket.current?.readyState !== WebSocket.OPEN) {

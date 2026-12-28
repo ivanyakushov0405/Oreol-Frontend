@@ -1,6 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { SCROLL_EDGE_FADE } from '../../shared/ui/useScrollEdgeFade';
 
 const DURATION = 280;
+const LABELS_HIDDEN = .78;
+const ADD_START = .95;
 
 // Both layouts are mounted only for the transition. Measure once, then scrub the same timeline in either direction.
 function serverTimeline(row: HTMLElement) {
@@ -9,11 +12,28 @@ function serverTimeline(row: HTMLElement) {
   const channels = row.querySelector<HTMLElement>('.srv-stack');
   if (!home || !rail || !channels) return;
   const bounds = row.getBoundingClientRect();
-  const homeList = home.querySelector('.rail-scroll')!.getBoundingClientRect();
-  const compactList = rail.querySelector('.rail-scroll')!.getBoundingClientRect();
-  const origins = new Map<string, { icon: DOMRect; voice?: DOMRect; unread?: DOMRect }>();
+  const viewport = (panel: HTMLElement) => {
+    const list = panel.querySelector('.rail-scroll')!;
+    const rect = list.getBoundingClientRect();
+    return {
+      top: rect.top, bottom: rect.bottom,
+      mask: {
+        '--flight-top': `${rect.top - bounds.top}px`,
+        '--flight-start': `${list.scrollTop > 1 ? SCROLL_EDGE_FADE : 0}px`,
+      },
+      bottomMask: {
+        '--flight-bottom': `${bounds.bottom - rect.bottom}px`,
+        '--flight-end': `${list.scrollHeight - list.clientHeight - list.scrollTop > 1 ? SCROLL_EDGE_FADE : 0}px`,
+      },
+    };
+  };
+  const homeList = viewport(home);
+  const compactList = viewport(rail);
+  const origins = new Map<string, { button: HTMLElement; infoLeft: number; icon: DOMRect; voice?: DOMRect; unread?: DOMRect }>();
   for (const button of home.querySelectorAll<HTMLElement>('.server-list-row[data-server-id]')) {
     origins.set(button.dataset.serverId!, {
+      button,
+      infoLeft: button.querySelector('.server-list-info')!.getBoundingClientRect().left,
       icon: button.querySelector('.server-icon')!.getBoundingClientRect(),
       voice: button.querySelector('.server-list-counts > .in-voice')?.getBoundingClientRect(),
       unread: button.querySelector('.unread-badge')?.getBoundingClientRect(),
@@ -32,29 +52,60 @@ function serverTimeline(row: HTMLElement) {
     animation.pause();
     animations.push(animation);
   }
-  animate(home, { clipPath: 'inset(0 0px 0 0 round 30px)' }, { clipPath: `inset(0 ${inset}px 0 0 round 30px)` });
+  // Resize the panel itself so its shadow and rounded rim stay outside the content clip.
+  const contents = Array.from(home.children, child => [child, getComputedStyle(child).width] as const);
+  const list = home.querySelector('.rail-scroll')!;
+  const overlap = parseFloat(getComputedStyle(list).paddingTop);
+  const listEdge = (extra: number) => ({
+    marginTop: `${-overlap - extra}px`, paddingTop: `${overlap + extra}px`,
+  });
+  for (const [child, width] of contents) animate(child, { width }, { width });
+  // Extend the scrollport without shifting its rows as the header leaves.
+  animate(list, listEdge(0), listEdge(homeList.top - compactList.top));
+  animate(home, { right: '0px' }, { right: `${inset}px` });
   animate(channels, { transform: `translateX(${inset}px)` }, { transform: 'translateX(0)' });
-  for (const part of home.querySelectorAll('.ch-head, .direct-search, .server-list-section')) {
+  for (const part of home.querySelectorAll('.ch-head, .direct-search')) {
     animate(part, { opacity: 1, transform: 'translateY(0)' }, { opacity: 0, offset: .62 }, { opacity: 0, transform: 'translateY(-104px)' });
   }
-  for (const voice of home.querySelectorAll('.server-list-voice-fold')) {
-    animate(voice, { transform: 'translateY(0)' }, { transform: 'translateY(-39px)' });
-  }
-  const add = rail.querySelector('.rail-add');
-  if (add) animate(add, { opacity: 0 }, { opacity: 1 });
+  const add = rail.querySelector(':scope > .rail-add');
+  // The cubic ease-out leaves about 100 ms for the last 5% of travel.
+  if (add) animate(add,
+    { opacity: 0, transform: 'translateY(6px) scale(.65)' },
+    { opacity: 0, transform: 'translateY(6px) scale(.65)', offset: ADD_START },
+    { opacity: 1, transform: 'translateY(-3px) scale(1.06)', offset: .996 },
+    { opacity: 1, transform: 'translateY(0) scale(1)' });
 
   // The two scrollports can have different offsets and masks. Fly the icons above both.
   const layer = document.createElement('div');
   layer.className = 'server-flights';
   layer.inert = true;
   row.appendChild(layer);
-  const mask = (list: DOMRect) => ({
-    maskPosition: `0px ${list.top - bounds.top}px`,
-    maskSize: `100% ${list.height}px`,
-  });
-  animate(layer, mask(homeList), mask(compactList));
+  animate(layer, homeList.mask, compactList.mask);
+  // Only reserve space for the add button once the labels have disappeared.
+  animate(layer, homeList.bottomMask,
+    { ...homeList.bottomMask, offset: LABELS_HIDDEN },
+    { ...compactList.bottomMask, offset: ADD_START },
+    compactList.bottomMask);
   for (const { icon, origin, to, voice, unread } of targets) {
     const from = origin?.icon;
+    if (origin && from) {
+      const info = origin.button.querySelector('.server-list-info')!;
+      const section = origin.button.closest('.server-list-section')!;
+      const fold = section.querySelector('.server-list-voice-fold');
+      if (fold) animate(fold, { transform: 'translateY(0)', opacity: 1 }, { opacity: 0, offset: .55 },
+        { transform: 'translateY(-39px)', opacity: 0 });
+      animate(section,
+        { transform: 'translateY(0)', opacity: 1 },
+        { opacity: 1, offset: .24 },
+        { opacity: 0, offset: LABELS_HIDDEN },
+        { transform: `translateY(${to.top - from.top}px)`, opacity: 0 });
+      // Keep the text clip behind the moving avatar so its curved edge covers the letters.
+      const labelFrame = (avatar: DOMRect, shift: number) => ({
+        transform: `translateX(${shift}px)`,
+        clipPath: `inset(0 0 0 ${avatar.left + avatar.width / 2 - origin.infoLeft - shift}px)`,
+      });
+      animate(info, labelFrame(from, 0), labelFrame(to, -128));
+    }
     if (to.top >= compactList.bottom && (!from || from.top >= homeList.bottom)) continue;
     if (to.bottom <= compactList.top && (!from || from.bottom <= homeList.top)) continue;
     const avatar = icon.cloneNode(true) as HTMLElement;

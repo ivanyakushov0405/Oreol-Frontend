@@ -27,6 +27,7 @@ export interface Me extends PublicUser {
 }
 
 export interface Member extends PublicUser {
+  timeoutUntil?: number | null;
   serverNickname?: string;
   serverOwner?: boolean;
   joinedAt: string | null;

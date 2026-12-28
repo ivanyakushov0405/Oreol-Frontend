@@ -10,6 +10,7 @@ import { openProfile } from '../profile/profile';
 import { getPeerVolume, setPeerVolume, subscribePeerVolume } from '../voice/peerVolume';
 import { DisplayName } from './Nick';
 import { t } from '../../shared/i18n';
+import { ModerationDialog } from './Moderation';
 
 // compact: the profile's «Ещё» menu, without the header and the items the profile already shows.
 type Open = { name: string; x: number; y: number; compact?: boolean; inChat?: boolean; direct?: boolean; copyOnly?: boolean } | null;
@@ -92,12 +93,16 @@ export const userMenuProps = (name: string, direct?: boolean) => ({
 });
 
 export function UserMenuHost({ app }: { app: AppState }) {
+  const [moderate, setModerate] = useState<{ username: string; serverId: string } | null>(null);
   const open = useSyncExternalStore(
     (f) => (subs.add(f), () => void subs.delete(f)),
     () => state,
   );
-  if (!open) return null;
-  return <UserMenu app={app} {...open} onClose={() => set(null)} />;
+  return <>
+    {open && <UserMenu app={app} {...open} onClose={() => set(null)}
+      onModerate={(username) => setModerate({ username, serverId: app.server.id })} />}
+    {moderate?.serverId === app.server.id && <ModerationDialog app={app} username={moderate.username} onClose={() => setModerate(null)} />}
+  </>;
 }
 
 function UserMenu({
@@ -110,6 +115,7 @@ function UserMenu({
   direct,
   inChat,
   onClose,
+  onModerate,
 }: {
   app: AppState;
   name: string;
@@ -120,11 +126,14 @@ function UserMenu({
   direct?: boolean;
   inChat?: boolean;
   onClose: () => void;
+  onModerate: (username: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y, origin: 'top left' });
   const { open, startCall } = useDirectChats();
   const self = name === app.name;
+  const canModerate = !self && !direct && app.server.ownerId === app.me.id &&
+    (app.members.some((member) => member.username === name) || !!app.voiceWhere(name));
   const vol = useSyncExternalStore(subscribePeerVolume, () => getPeerVolume(name));
   useLayoutEffect(() => {
     const el = ref.current;
@@ -198,6 +207,7 @@ function UserMenu({
           </>}
           {!self && !compact && item('chats', t('Написать сообщение'), () => void open(name).catch((err: Error) => app.notify(err.message, 'error')))}
           {!self && !compact && item('phone', t('Позвонить'), () => void startCall(name))}
+          {canModerate && item('shield', t('Модерация'), () => onModerate(name))}
         </>}
       </div>
     </>,

@@ -6,6 +6,7 @@ import type { AppState } from '../../app/useAppState';
 import { UserPanel } from '../../features/account/UserPanel';
 import { presenceLine } from '../../features/account/status';
 import { ChatBody } from '../../features/chat/ChatBody';
+import { useMessageTimeoutNotice } from '../../features/chat/messageTimeout';
 import { ChatMoreButton } from '../../features/chat/ChatMore';
 import { ChatInfo, openChatSearch } from '../../features/chat/ChatInfo';
 import { TypingLine } from '../../features/chat/TypingLine';
@@ -110,6 +111,7 @@ export function Desktop({ app, onCreateServer }: { app: AppState; onCreateServer
         : home
           ? paths.chats()
           : paths.channel(sid, channel.id, channel.kind === 'voice' && voiceChat);
+  useMessageTimeoutNotice(app, path.startsWith('/servers/') ? sid : undefined);
   useUrlSync(path, (p) => {
     const r = parseRoute(p);
     if (r.name === 'settings') {

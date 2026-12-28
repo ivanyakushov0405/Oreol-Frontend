@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useChat } from '../features/chat/useChat';
+import { CHAT_SEND_ERROR, useChat } from '../features/chat/useChat';
 import { IS_MOBILE_DEVICE, savedVoice, useVoice, useVoiceRoster, voiceBadgeCount, type Roster, type RosterEntry, type VoicePeer } from '../features/voice/useVoice';
 import { api, putUser, putUsers, refreshUsers, type Me, type Member } from '../shared/api';
 import type { Channel, Server, ServerId, ServerMemberCounts, Status } from '../shared/model';
-import { OWNER_ROLE_COLOR, SERVER_MEMBER_REMOVED, SERVER_NICKNAME_CHANGED, type ServerMemberRemoved, type ServerNicknameChange } from '../shared/model';
-import { useToast, type ToastKind } from '../shared/ui/Toast';
+import { OWNER_ROLE_COLOR, SERVER_MEMBERSHIPS, SERVER_MEMBER_REMOVED, SERVER_NICKNAME_CHANGED, SERVER_TIMEOUT, type ServerMemberRemoved, type ServerNicknameChange, type ServerTimeout } from '../shared/model';
+import type { ToastKind } from '../shared/ui/Toast';
 import { t } from '../shared/i18n';
 import { useServerUnread } from '../features/servers/serverUnread';
 
@@ -55,6 +55,7 @@ const LS_GLASS_UI = 'oreol.glassUi';
 const LS_PATTERN = 'oreol.chatPattern';
 const LS_LIVE_BG = 'oreol.liveBg';
 const LS_GLOWS = 'oreol.bgGlows';
+const LS_IN_APP_ALERTS = 'oreol.inAppAlerts';
 export const LS_SERVER = 'oreol.server';
 export type InitialMembers = { serverId: string; members: Member[] };
 /** Last text channel opened on each server (key "server:text", value its room), so entering a server reopens it. */
@@ -106,6 +107,7 @@ export function useAppState(
   theme: Theme,
   themePref: ThemePref,
   setTheme: (t: ThemePref) => void,
+  show: (text: string, kind?: ToastKind) => void,
   initialMembers?: InitialMembers,
 ) {
   const name = me.username;
@@ -118,6 +120,11 @@ export function useAppState(
   const updateMe = (u: Me) => {
     setMe(u);
     putUser(u);
+  };
+  const [inAppAlerts, setInAppAlertsState] = useState(() => lsGet(LS_IN_APP_ALERTS) !== '0');
+  const setInAppAlerts = (on: boolean) => {
+    setInAppAlertsState(on);
+    lsSet(LS_IN_APP_ALERTS, on ? '1' : '0');
   };
   const [glassUi, setGlassUiState] = useState(() => lsGet(LS_GLASS_UI) === '1');
   const setGlassUi = (v: boolean) => {
@@ -198,13 +205,18 @@ export function useAppState(
     },
     [serverOf],
   );
-  const voice = useVoice(name);
+  const pickMovedChannel = useCallback((serverId: string, room: string) => {
+    const channel = serverById(serverId)?.channels.find((entry) => entry.room === room);
+    if (channel) pickChannel(channel);
+  }, [serverById, pickChannel]);
+  const voice = useVoice(name, pickMovedChannel);
   const texts = server.channels.filter((c) => c.kind === 'text');
   const voices = server.channels.filter((c) => c.kind === 'voice');
   const textChannel = texts.find((c) => c.room === pick[`${server.id}:text`]) ?? texts.find((c) => c.base) ?? texts[0] ?? null;
   const voiceChannel =
     voices.find((c) => c.room === pick[`${server.id}:voice`]) ?? voices.find((c) => c.room === voice.channel) ?? voices.find((c) => c.base) ?? voices[0] ?? null;
   const [status, setStatusState] = useState<Status>(me.status ?? 'online');
+  const statusBeforeDnd = useRef<Exclude<Status, 'dnd'>>('online');
   useEffect(() => lsSet(LS_STATUS, null), []);
   const general = useChat(textChannel?.room ?? null, name);
   const lobby = useChat(voice.state === 'connected' && !voice.server?.startsWith('call-') ? voice.channel : voiceChannel?.room ?? null, name);
@@ -224,6 +236,7 @@ export function useAppState(
   // Show the last known member list when switching servers, otherwise "n online" shows 0 for a moment.
   const [memberCache, setMemberCache] = useState<Record<string, Member[]>>(() => initialMembers
     ? { [initialMembers.serverId]: initialMembers.members } : {});
+  const [chatTimeouts, setChatTimeouts] = useState<Record<string, number | null>>({});
   const bootMembers = useRef(initialMembers?.serverId);
   const memberRequests = useRef(new Set<string>());
   const memberRows = memberCache[serverId];
@@ -262,11 +275,25 @@ export function useAppState(
     };
     window.addEventListener(SERVER_NICKNAME_CHANGED, update);
     window.addEventListener(SERVER_MEMBER_REMOVED, remove);
+    const snapshot = (event: Event) => setChatTimeouts((event as CustomEvent<{ timeouts: typeof chatTimeouts }>).detail.timeouts);
+    const timeout = (event: Event) => {
+      const { serverId, username, timeoutUntil } = (event as CustomEvent<ServerTimeout>).detail;
+      if (username === name) setChatTimeouts((previous) => ({ ...previous, [serverId]: timeoutUntil }));
+      setMemberCache((cache) => {
+        const rows = cache[serverId];
+        if (!rows) return cache;
+        return { ...cache, [serverId]: rows.map((row) => row.username === username ? { ...row, timeoutUntil } : row) };
+      });
+    };
+    window.addEventListener(SERVER_MEMBERSHIPS, snapshot);
+    window.addEventListener(SERVER_TIMEOUT, timeout);
     return () => {
       window.removeEventListener(SERVER_NICKNAME_CHANGED, update);
       window.removeEventListener(SERVER_MEMBER_REMOVED, remove);
+      window.removeEventListener(SERVER_MEMBERSHIPS, snapshot);
+      window.removeEventListener(SERVER_TIMEOUT, timeout);
     };
-  }, []);
+  }, [name]);
   const loadMembers = useCallback(async () => {
     if (memberRequests.current.has(serverId)) return;
     memberRequests.current.add(serverId);
@@ -320,7 +347,7 @@ export function useAppState(
     if (liveIn(room)) return voice.peers;
     // We are elsewhere (or just left): the roster may still list us here for a moment.
     const list: VoicePeer[] = rosterIn(room, rooms)
-      .map((r) => ({ identity: r.identity, isLocal: r.identity === name, speaking: false, micMuted: r.isMuted, deafened: Boolean(r.deafened), camOn: Boolean(r.camera), screenOn: Boolean(r.screen), mobile: Boolean(r.mobile) }));
+      .map((r) => ({ identity: r.identity, isLocal: r.identity === name, speaking: false, micMuted: r.isMuted, deafened: Boolean(r.deafened), serverMuted: r.serverMuted, serverDeafened: r.serverDeafened, camOn: Boolean(r.camera), screenOn: Boolean(r.screen), mobile: Boolean(r.mobile) }));
     // While connecting (e.g. after reload) show ourselves in the channel right away.
     if (voice.state === 'connecting' && voice.channel === room && !list.some((r) => r.identity === name))
       list.push({ identity: name, isLocal: true, speaking: false, micMuted: false, deafened: false, mobile: IS_MOBILE_DEVICE });
@@ -367,7 +394,11 @@ export function useAppState(
     if (voice.state !== 'idle' && voice.channel === ch.room) return;
     void voice.join(srv.id, ch.room);
   };
-  const { toast, show } = useToast();
+  useEffect(() => {
+    const sendFailed = (event: Event) => show((event as CustomEvent<string>).detail, 'error');
+    window.addEventListener(CHAT_SEND_ERROR, sendFailed);
+    return () => window.removeEventListener(CHAT_SEND_ERROR, sendFailed);
+  }, [show]);
   useEffect(() => {
     const saved = savedVoice();
     const voices = serverById(saved?.server)?.channels.filter((c) => c.kind === 'voice') ?? [];
@@ -377,15 +408,17 @@ export function useAppState(
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const setStatus = (s: Status) => {
     const prev = status;
+    if (s === 'dnd' && prev !== 'dnd') statusBeforeDnd.current = prev;
     setStatusState(s);
     setMe({ ...me, status: s });
-    api<{ status: Status; lastSeen: string | null }>('/api/status', { method: 'PUT', body: { status: s } }).then(({ lastSeen }) => {
+    return api<{ status: Status; lastSeen: string | null }>('/api/status', { method: 'PUT', body: { status: s } }).then(({ lastSeen }) => {
       if (s === 'offline' && lastSeen) setSeenNow((seen) => ({ ...seen, [name]: lastSeen }));
     }).catch(() => {
       setStatusState(prev);
       show(t('Не удалось сменить статус'), 'error');
     });
   };
+  const setDoNotDisturb = (on: boolean) => setStatus(on ? 'dnd' : statusBeforeDnd.current);
 
   useEffect(() => {
     if (voice.error) {
@@ -465,6 +498,8 @@ export function useAppState(
     theme,
     themePref,
     setTheme,
+    inAppAlerts,
+    setInAppAlerts,
     glassUi,
     setGlassUi,
     liveBg,
@@ -481,6 +516,7 @@ export function useAppState(
     setChatPattern,
     status,
     setStatus,
+    setDoNotDisturb,
     statusOf,
     setPresence,
     serverMemberCounts,
@@ -490,6 +526,7 @@ export function useAppState(
     servers,
     server,
     serverById,
+    serverOfRoom: serverOf,
     serverId,
     serverUnread,
     roomUnread,
@@ -502,6 +539,7 @@ export function useAppState(
     voiceSourceOf,
     voiceWhere,
     members,
+    chatTimeouts,
     serverNicknames: serverNames.nicknames,
     serverNames,
     nicknameServer,
@@ -516,8 +554,7 @@ export function useAppState(
     lobby,
     voiceUsers,
     voiceSource,
-    toast,
-    notify: show as (text: string, kind?: ToastKind) => void,
+    notify: show,
     connBanner,
   };
 }

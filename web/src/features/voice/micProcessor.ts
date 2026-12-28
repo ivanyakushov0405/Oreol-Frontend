@@ -1,9 +1,9 @@
 import type { AudioProcessorOptions, Track, TrackProcessor } from 'livekit-client';
 import { getAudioPrefs, subscribeAudioPrefs } from '../../shared/audio/audioPrefs';
+import { attachRanc, rancAvailable } from './rancMic';
 
 /**
- * Microphone processing before sending: input gain and noise gate (sensitivity).
- * microphone -> AudioWorklet "oreol-gate" (gain + gate) -> call.
+ * Microphone processing before sending: optional RANC, input gain and noise gate.
  * The gate runs on the audio thread, not a page timer: a 20 ms setInterval missed openings under page load
  * (and ran once a second in background tabs), making speech choppy.
  */
@@ -58,39 +58,74 @@ const gateParams = () => {
   return { vol: p.inputVolume, auto: p.autoSensitivity, thr: p.sensitivity };
 };
 
-export function createMicProcessor(): TrackProcessor<Track.Kind.Audio, AudioProcessorOptions> {
+export function createMicProcessor(meter?: AnalyserNode): TrackProcessor<Track.Kind.Audio, AudioProcessorOptions> {
   let src: MediaStreamAudioSourceNode | null = null;
   let node: AudioWorkletNode | GainNode | null = null;
   let dest: MediaStreamAudioDestinationNode | null = null;
   let unsub: (() => void) | null = null;
+  let detachRanc: (() => Promise<void>) | undefined;
 
-  const teardown = () => {
+  const teardown = async () => {
+    const detached = detachRanc?.();
+    detachRanc = undefined;
     unsub?.();
     unsub = null;
-    [src, node].forEach((n) => n?.disconnect());
+    [src, meter, node].forEach((n) => n?.disconnect());
     src = node = null;
+    await detached;
   };
 
   const build = async (opts: AudioProcessorOptions) => {
     const ac = opts.audioContext;
-    if (ac.state === 'suspended') void ac.resume();
-    src = ac.createMediaStreamSource(new MediaStream([opts.track]));
+    if (ac.state === 'suspended') void ac.resume().catch(() => undefined);
+    const source = ac.createMediaStreamSource(new MediaStream([opts.track]));
+    src = source;
+    if (dest && dest.context !== ac) {
+      dest.stream.getAudioTracks().forEach((track) => track.stop());
+      dest = null;
+    }
     dest ??= ac.createMediaStreamDestination();
+    let updateLevel: () => void;
     try {
       await loadGate(ac);
       const w = new AudioWorkletNode(ac, 'oreol-gate', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-      w.port.postMessage(gateParams());
-      unsub = subscribeAudioPrefs(() => w.port.postMessage(gateParams()));
+      updateLevel = () => w.port.postMessage(gateParams());
       node = w;
     } catch {
       // Without AudioWorklet only input gain, no gate (better no gate than choppy audio).
       const g = ac.createGain();
       g.gain.value = getAudioPrefs().inputVolume;
-      unsub = subscribeAudioPrefs(() => g.gain.setTargetAtTime(getAudioPrefs().inputVolume, ac.currentTime, 0.03));
+      updateLevel = () => g.gain.setTargetAtTime(getAudioPrefs().inputVolume, ac.currentTime, 0.03);
       node = g;
     }
-    src.connect(node);
+    const input = meter ?? node;
+    source.connect(input);
+    meter?.connect(node);
     node.connect(dest);
+
+    let wanted = false;
+    let detach: (() => Promise<void>) | undefined;
+    let stopping = Promise.resolve();
+    const updatePrefs = () => {
+      updateLevel();
+      const enabled = rancAvailable && getAudioPrefs().rancNoiseSuppression;
+      if (enabled === wanted) return;
+      wanted = enabled;
+      if (wanted) {
+        void stopping.then(() => {
+          if (wanted && !detach) detach = attachRanc(ac, opts.track, source, input, meter ? 'test' : 'call');
+        });
+      } else if (detach) {
+        stopping = detach();
+        detach = undefined;
+      }
+    };
+    detachRanc = () => {
+      wanted = false;
+      return detach?.() ?? stopping;
+    };
+    updatePrefs();
+    unsub = subscribeAudioPrefs(updatePrefs);
   };
 
   const proc: TrackProcessor<Track.Kind.Audio, AudioProcessorOptions> = {
@@ -101,11 +136,12 @@ export function createMicProcessor(): TrackProcessor<Track.Kind.Audio, AudioProc
     },
     async restart(opts) {
       // Device change: new track, same output, so peers notice nothing.
-      teardown();
+      await teardown();
       await build(opts);
+      proc.processedTrack = dest!.stream.getAudioTracks()[0];
     },
     async destroy() {
-      teardown();
+      await teardown();
       dest?.stream.getTracks().forEach((t) => t.stop());
       dest = null;
     },

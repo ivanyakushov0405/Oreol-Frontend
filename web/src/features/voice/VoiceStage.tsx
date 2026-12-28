@@ -16,21 +16,18 @@ import { ActivityDots, TypingLine } from '../chat/TypingLine';
 import { CALL_RING_BEATS_MS, CALL_RING_PERIOD_MS } from '../../shared/audio/sounds';
 
 export function PeerFlags({ p, order }: { p: VoicePeer; order: 'tile' | 'row' }) {
-  if (order === 'tile') {
-    return (
-      <>
-        {p.micMuted && <Icon name="mic-off" size={16} className="off" />}
-        {p.deafened && <Icon name="headphones-off" size={16} className="off" />}
-        {(p.camera || p.camOn) && <Icon name="video" size={16} />}
-      </>
-    );
-  }
+  const micLabel = p.serverMuted ? t('Микрофон отключён владельцем сервера') : undefined;
+  const audioLabel = p.serverDeafened ? t('Звук отключён владельцем сервера') : undefined;
   return (
     <>
-      {p.micMuted && <Icon name="mic-off" size={16} className="off" />}
-      {p.deafened && <Icon name="headphones-off" size={16} className="off" />}
+      {p.serverMuted ? <span className="voice-locked off" title={micLabel} role="img" aria-label={micLabel}>
+        <Icon name="mic-off" size={16} /><Icon name="lock" size={10} />
+      </span> : p.micMuted && <Icon name="mic-off" size={16} className="off" />}
+      {p.serverDeafened ? <span className="voice-locked off" title={audioLabel} role="img" aria-label={audioLabel}>
+        <Icon name="headphones-off" size={16} /><Icon name="lock" size={10} />
+      </span> : p.deafened && <Icon name="headphones-off" size={16} className="off" />}
       {(p.camera || p.camOn) && <Icon name="video" size={16} />}
-      {(p.screen || p.screenOn) && <Icon name="screen-share" size={16} />}
+      {order === 'row' && (p.screen || p.screenOn) && <Icon name="screen-share" size={16} />}
     </>
   );
 }

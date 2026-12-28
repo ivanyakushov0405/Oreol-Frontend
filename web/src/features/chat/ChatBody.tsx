@@ -8,7 +8,7 @@ import { haptic } from '../../shared/haptic';
 import { easeOut } from '../../shared/scroll';
 import { Avatar } from '../../shared/ui/Avatar';
 import { liftPointerDown, springNavigate, springPointerDown } from '../../shared/ui/press';
-import { isUnreadMessage, firstPhotoUrl, previewText, serverBackground, type Channel, type ChatMessage } from '../../shared/model';
+import { isMembershipMessage, isUnreadMessage, firstPhotoUrl, previewText, serverBackground, type Channel, type ChatMessage } from '../../shared/model';
 import { EmojiPicker } from './EmojiPicker';
 import { quickReactions, rememberEmoji } from './recentEmoji';
 import { DisplayName, useDisplayName } from '../members/Nick';
@@ -115,7 +115,15 @@ ${id}` : '';
   return reads;
 }
 
-function ReadsList({ reads }: { reads: NonNullable<Reads> }) {
+function ReadsList({ reads, reactions }: { reads: NonNullable<Reads>; reactions: ChatMessage['reactions'] }) {
+  const byUser = new Map<string, string[]>();
+  for (const { e, users } of reactions ?? []) {
+    for (const user of users) {
+      const emojis = byUser.get(user) ?? [];
+      emojis.push(e);
+      byUser.set(user, emojis);
+    }
+  }
   return (
     <div className="mm-reads-list">
       {reads.map((r) => (
@@ -127,7 +135,11 @@ function ReadsList({ reads }: { reads: NonNullable<Reads> }) {
             </span>
             <span className="mm-read-at">{r.at ? readWhen(r.at) : t('прочитано до записи времени')}</span>
           </span>
-          <Icon name="check-double" size={18} className="mm-read-tick" />
+          {byUser.has(r.user) ? (
+            <span className="mm-read-reactions">
+              {byUser.get(r.user)?.map((emoji) => <span key={emoji}>{emoji}</span>)}
+            </span>
+          ) : <Icon name="check-double" size={18} className="mm-read-tick" />}
         </div>
       ))}
     </div>
@@ -150,7 +162,7 @@ function MessageMenu({
   y: number;
   row?: HTMLElement;
   lift?: boolean;
-  readsOf?: { room: string; id: Id; unread: boolean };
+  readsOf?: { room: string; id: Id; unread: boolean; reactions: ChatMessage['reactions'] };
   directRead?: boolean;
   del?: DeleteAsk;
   items: MenuItem[];
@@ -439,7 +451,7 @@ function MessageMenu({
                     <Icon name="plus" size={22} />
                   </button>
                 </div>
-                <div className="msg-menu-sep" />
+                {(items.length > 0 || directRead != null || readsOf) && <div className="msg-menu-sep" />}
               </>
             )}
             {directRead != null && <>
@@ -500,7 +512,7 @@ function MessageMenu({
               <span>{t('Прочитали: ')}{reads?.length ?? 0}</span>
             </button>
             <div className="msg-menu-sep" />
-            {reads && <ReadsList reads={reads} />}
+            {reads && <ReadsList reads={reads} reactions={readsOf?.reactions} />}
           </div>
         )}
       </div>
@@ -596,6 +608,15 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
   const cls = 'chat compose-chat' + (app.glassChat ? ' transparent' : '') + (welcome ? ' welcome-chat' : '');
   const title = directPeer ? channel.name : channel.kind === 'voice' ? t('чат «{0}»', { 0: channel.name }) : `#${channel.name}`;
   const me = app.name;
+  const serverId = directPeer ? undefined : app.serverOfRoom(channel.room)?.id;
+  const timeoutUntil = serverId && serverId in app.chatTimeouts ? app.chatTimeouts[serverId] : chat.timeoutUntil;
+  const [, updateClock] = useState(0);
+  const timedOut = !!timeoutUntil && timeoutUntil * 1000 > Date.now();
+  useEffect(() => {
+    if (!timedOut || !timeoutUntil) return;
+    const wake = window.setTimeout(() => updateClock((version) => version + 1), Math.max(0, timeoutUntil * 1000 - Date.now()));
+    return () => window.clearTimeout(wake);
+  }, [timedOut, timeoutUntil]);
   const mentionPeople = useMemo(() => directPeer ? undefined : app.members.map((m) => m.username).filter((n) => n !== me), [app.members, directPeer, me]);
   useOpenChat(channel.room);
 
@@ -762,6 +783,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
             setSelected(new Set([String(m.id)]));
           } }];
   const menuItems = (m: ChatMessage, photo?: string): MenuItem[] => {
+    if (isMembershipMessage(m)) return [];
     if (m.sys) {
       return [
         ...selectItem(m),
@@ -829,6 +851,9 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
   ) : null;
 
   const list = pinnedView ? chat.pinned : chat.messages;
+  const menuMessage = menu && (byId.get(String(menu.m.id)) ??
+    chat.pinned.find((m) => String(m.id) === String(menu.m.id)) ?? menu.m);
+  const canReact = (m: ChatMessage) => isMembershipMessage(m) || (!welcome && !m.sys);
 
   const lastId = chat.messages.length ? chat.messages[chat.messages.length - 1].id : 0;
   // Read up to the newest message that has been on screen, so leaving halfway keeps the rest unread.
@@ -1016,7 +1041,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
           )
         }
         onMenu={(m, x, y, row, lift) => {
-          if (welcome) return;
+          if (welcome && !isMembershipMessage(m)) return;
           const img = document.elementFromPoint(x, y)?.closest('img');
           const urls = (m.attachments ?? []).filter((a) => !a.video && !a.file).map((a) => a.url);
           const hit = img ? urls.find((u) => img.src.endsWith(u) || img.src === u) : undefined;
@@ -1025,7 +1050,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
           setMenu({ m, x, y, row, lift, photo });
         }}
         onReply={welcome ? undefined : startReply}
-        onReact={welcome ? undefined : (m, e) => !m.sys && chat.react(m.id, e)}
+        onReact={(m, e) => canReact(m) && chat.react(m.id, e)}
         selecting={!!selected}
         selected={selected ?? undefined}
         onToggle={toggle}
@@ -1103,11 +1128,12 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
         <Composer
           animateReturn={returningToComposer}
           placeholder={messagingBlocked ? t('Связь с собеседником недоступна') : compact ? t('Сообщение') : t('Написать в {0}', { 0: title })}
+          timeoutUntil={timedOut ? timeoutUntil : undefined}
           bar={bar}
           seed={seed}
           onCancel={replyTarget ? cancelBar : undefined}
           onDraft={(t) => (draft.current = t)}
-          allowPhotos={!editing}
+          allowPhotos={!editing && !messagingBlocked && !timedOut}
           people={mentionPeople}
           onError={(t) => app.notify(t, 'error')}
           onSend={(text, photos, input) => {
@@ -1136,7 +1162,7 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
           }}
           onTyping={chat.notifyTyping}
           onEmojiPick={(emoji) => rememberEmoji(app.me.id, emoji)}
-          disabled={!chat.connected || messagingBlocked}
+          disabled={!chat.connected || messagingBlocked || timedOut}
         />
       )}
 
@@ -1156,14 +1182,15 @@ export function ChatBody({ app, chat, channel, compact, directPeer, splitHeader,
           directRead={directPeer && !menu.m.sys && menu.m.user === me ? Number(menu.m.id) <= readUpTo : undefined}
           readsOf={directPeer || menu.m.sys ? undefined : {
             room: channel.room, id: menu.m.id,
+            reactions: menuMessage?.reactions,
             unread: menu.m.user === me && Number(menu.m.id) > readUpTo,
           }}
           items={menuItems(menu.m, menu.photo)}
           react={
-            menu.m.sys
+            !canReact(menu.m)
               ? undefined
               : {
-                  mine: (menu.m.reactions ?? []).filter((r) => r.users.includes(me)).map((r) => r.e),
+                  mine: (menuMessage?.reactions ?? []).filter((r) => r.users.includes(me)).map((r) => r.e),
                   quick: quickReactions(app.me.id),
                   pick: (emoji) => {
                     if (chat.react(menu.m.id, emoji)) rememberEmoji(app.me.id, emoji);

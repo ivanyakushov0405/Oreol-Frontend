@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 
 from backend.accounts.auth import current_user, unauthorized
 from backend.chat.presence import hub, publish_welcome
-from backend.core.database import add_server_member, db, member_server
+from backend.core.database import add_server_member, db, member_server, server_banned
 from backend.servers.routes import server_card_json, server_json
 from backend.core.text import to_iso
 from backend.voice.routes import rooms_participants
@@ -32,6 +32,8 @@ async def server_join(server_id: str, request: Request, response: Response):
                 if conn.execute("SELECT 1 FROM deleted_servers WHERE server_id = ?", (server_id,)).fetchone():
                     return JSONResponse({"error": "Сервер был удален"}, status_code=410)
                 return JSONResponse({"error": "Сервер не найден"}, status_code=404)
+            if server_banned(conn, server_id, uid):
+                return JSONResponse({"error": "Вы заблокированы на этом сервере"}, status_code=403, headers=PRIVATE_JOIN_HEADERS)
             member = bool(member_server(conn, uid, server_id))
             grant = None
             if srv["private"]:

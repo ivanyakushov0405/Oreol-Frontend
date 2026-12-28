@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, putUser, type PublicUser } from '../../shared/api';
+import { serverText } from '../../shared/i18n';
 import { callMessageStage, firstPhotoUrl, isCallMessage, previewText, SERVER_DELETED, SERVER_LEFT, SERVER_MEMBER_REMOVED, SERVER_NICKNAME_CHANGED, SERVER_UPDATED, type ChatMessage, type Server, type ServerMemberRemoved, type ServerNicknameChange } from '../../shared/model';
 
 type ServerEvent =
   | { type: 'unread'; room?: string; message?: ChatMessage | null }
-  | { type: 'history'; floor?: number; messages: ChatMessage[]; more?: boolean; pinned?: ChatMessage[]; reads?: Record<string, number> }
+  | { type: 'history'; floor?: number; messages: ChatMessage[]; more?: boolean; pinned?: ChatMessage[]; reads?: Record<string, number>; timeoutUntil?: number | null }
   | { type: 'read'; user: string; id: number }
   | { type: 'message'; message: ChatMessage; clientSendId?: string }
   | { type: 'update'; message: ChatMessage }
@@ -19,6 +20,7 @@ type ServerEvent =
   | { type: 'server-deleted'; serverId: string }
   | { type: 'server-left'; serverId: string }
   | ({ type: 'server-member-removed' } & ServerMemberRemoved)
+  | { type: 'chat-timeout'; error: string; timeoutUntil?: number }
   | { type: 'pong' };
 
 /**
@@ -27,6 +29,7 @@ type ServerEvent =
  */
 export const VOICE_LOCAL = 'oreol:voice-local';
 export const VOICE_CHANGED = 'oreol:voice';
+export const CHAT_SEND_ERROR = 'oreol:chat-send-error';
 let voiceSentAt = 0;
 
 export const TYPING_TTL = 3500;
@@ -67,6 +70,7 @@ export function useChat(room: string | null, user: string) {
   const [jumpReq, setJumpReq] = useState<{ id: number; n: number } | null>(null);
   const [typing, setTyping] = useState<Record<string, number>>({});
   const [connected, setConnected] = useState(false);
+  const [timeoutUntil, setTimeoutUntil] = useState<number | null>(null);
   const [reads, setReads] = useState<Record<string, number>>(cached?.reads ?? NO_READS);
   /** My read mark as sent, before the server echoes it: badges drop as soon as a message is seen. */
   const [sentRead, setSentRead] = useState(0);
@@ -156,6 +160,7 @@ export function useChat(room: string | null, user: string) {
         window.clearTimeout(probe);
         const ev = JSON.parse(e.data) as ServerEvent;
         if (ev.type === 'history') {
+          setTimeoutUntil(ev.timeoutUntil ?? null);
           // On reconnect keep the older messages already loaded.
           const first = ev.messages.length ? Number(ev.messages[0].id) : Infinity;
           const more = ev.more ?? ev.messages.length >= PAGE;
@@ -233,6 +238,10 @@ export function useChat(room: string | null, user: string) {
         else if (ev.type === 'server-deleted') window.dispatchEvent(new CustomEvent<string>(SERVER_DELETED, { detail: ev.serverId }));
         else if (ev.type === 'server-left') window.dispatchEvent(new CustomEvent<string>(SERVER_LEFT, { detail: ev.serverId }));
         else if (ev.type === 'server-member-removed') window.dispatchEvent(new CustomEvent<ServerMemberRemoved>(SERVER_MEMBER_REMOVED, { detail: ev }));
+        else if (ev.type === 'chat-timeout') {
+          if (ev.timeoutUntil) setTimeoutUntil(ev.timeoutUntil);
+          window.dispatchEvent(new CustomEvent(CHAT_SEND_ERROR, { detail: serverText(ev.error) }));
+        }
         else if (ev.type === 'unread') {
           window.dispatchEvent(new Event(UNREAD_CHANGED));
           if (ev.room && ev.message) announce(ev.room, ev.message);
@@ -463,6 +472,7 @@ export function useChat(room: string | null, user: string) {
     setView,
     typingUsers: Object.keys(typing),
     connected,
+    timeoutUntil: stale ? null : timeoutUntil,
     send,
     edit,
     remove,

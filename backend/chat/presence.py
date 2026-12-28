@@ -133,12 +133,15 @@ class ChatHub:
             await self.send_direct_users({"room": room, **payload}, *(uid for uid in pair if uid != skip_user))
 
     async def send_direct_users(self, payload: dict, *users: int):
+        delivered = 0
         for uid in users:
             for ws in tuple(self.direct_watchers.get(uid, ())):
                 try:
                     await ws.send_json(payload)
+                    delivered += 1
                 except Exception:
                     pass
+        return delivered
 
     async def nudge_unread(self, room: str, message: dict | None = None):
         """Hands a new message to members of the room's server connected elsewhere: their badges, alerts and sound."""

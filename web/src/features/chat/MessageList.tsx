@@ -2,7 +2,7 @@ import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { createPortal } from 'react-dom';
 import { haptic } from '../../shared/haptic';
 import { Icon } from '../../shared/icons';
-import { firstPhotoUrl, handleOf, isCallMessage, isUnreadMessage, type Attachment, type ChatMessage } from '../../shared/model';
+import { firstPhotoUrl, handleOf, isCallMessage, isMembershipMessage, isUnreadMessage, type Attachment, type ChatMessage } from '../../shared/model';
 import { ServerMembershipMessage, WelcomeMessage } from './WelcomeMessage';
 import { Avatar } from '../../shared/ui/Avatar';
 import { Nick, ServerNamesContext, useDisplayName } from '../members/Nick';
@@ -358,7 +358,11 @@ function MessageListImpl({
     const shift = line.getBoundingClientRect().top + line.offsetHeight / 2 - (top + bottom) / 2;
     const max = rest(el);
     el.scrollTop = Math.min(max, el.scrollTop + shift);
-    stick.current = false;
+    stick.current = max - el.scrollTop <= 1 && winRef.current.endIdx === winRef.current.all.length;
+    if (stick.current) {
+      centering.current = null;
+      bottomScrollTop.current = el.scrollTop;
+    }
     return true;
   };
   /** The row at the top of the viewport and its offset: after the window changes it is put back in place. */
@@ -466,6 +470,11 @@ function MessageListImpl({
   const motion = useRef({ top: 0, t: 0, v: 0, touch: false });
   const keyboardScrollTop = useRef<number | null>(null);
   const rest = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight);
+  const bottomScrollTop = useRef<number | null>(null);
+  const pinBottom = (el: HTMLElement) => {
+    el.scrollTop = rest(el);
+    bottomScrollTop.current = el.scrollTop;
+  };
   // Layout offsets ignore the transforms used by message and screen animations.
   const gradient = useRef<{ bubble: HTMLElement; top: number; height: number; by: number }[]>([]);
   const groupAvatars = useRef<{ edge: number; items: GroupAvatar[] }>({ edge: Infinity, items: [] });
@@ -794,11 +803,11 @@ function MessageListImpl({
       if (cur) {
         placed.current = room;
         holding.current = at ? room : null;
-        centering.current = centered ? room : null;
+        centering.current = centered && !stick.current ? room : null;
       }
     } else if (el && centering.current === room) centerNew(el);
     else if (el && holding.current === room) toSpot(el);
-    if (el && stick.current) el.scrollTop = rest(el);
+    if (el && stick.current) pinBottom(el);
     if (el) paintMessageDetails(el, true);
     const flyingRows = new Set<HTMLElement>();
     if (el && last > prevLast) {
@@ -860,7 +869,7 @@ function MessageListImpl({
       sizeHead(el);
       if (holding.current === roomRef.current) toSpot(el);
       else if (centering.current === roomRef.current) centerNew(el);
-      if (stick.current) el.scrollTop = rest(el);
+      if (stick.current) pinBottom(el);
       report();
       paintMessageDetails(el, true);
       if (prevTop.current) prevTop.current.h = el.scrollHeight;
@@ -870,7 +879,7 @@ function MessageListImpl({
       // While the call widget animates, the padding changes every frame: only keep the bottom pinned (cheap)
       // and do the full re-measure once the padding settles.
       if (el.closest('.call-anim')) {
-        if (stick.current) el.scrollTop = rest(el);
+        if (stick.current) pinBottom(el);
         window.clearTimeout(settle);
         settle = window.setTimeout(full, 120);
         return;
@@ -900,6 +909,7 @@ function MessageListImpl({
         el.scrollTop = top;
         keyboardScrollTop.current = el.scrollTop;
       }
+      if (stick.current) bottomScrollTop.current = el.scrollTop;
       motion.current.top = el.scrollTop;
       motion.current.t = motion.current.v = 0;
     };
@@ -909,7 +919,7 @@ function MessageListImpl({
     const ro = new ResizeObserver(() => {
       if (screenMoving(el)) return;
       if (holding.current === roomRef.current) toSpot(el);
-      else if (stick.current) el.scrollTop = rest(el);
+      else if (stick.current) pinBottom(el);
       if (el.matches('.direct-call-half[data-resizing] + .chat .chat-scroll')) {
         window.clearTimeout(settle);
         settle = window.setTimeout(full, 120);
@@ -1164,6 +1174,34 @@ function MessageListImpl({
     },
     onPointerCancel: () => (cancelPress(), endSwipe(), (tap.current.down = null)),
   });
+  const renderReactions = (m: ChatMessage) => m.reactions?.length ? (
+    <div className="reactions">
+      {m.reactions.map((r) => (
+        <button
+          key={r.e}
+          type="button"
+          className={'reaction' + (r.users.includes(me) ? ' on' : '')}
+          title={r.users.join(', ')}
+          aria-label={`${r.e} ${r.users.length}, ${r.users.join(', ')}`}
+          aria-pressed={r.users.includes(me)}
+          disabled={!onReact}
+          onPointerDown={(e) => !selecting && e.stopPropagation()}
+          onClick={(e) => {
+            if (selecting) return;
+            e.stopPropagation();
+            onReact?.(m, r.e);
+          }}
+        >
+          <span className="re-e">{r.e}</span>
+          {r.users.length <= 3 ? (
+            <span className="re-avatars">
+              {r.users.map((name) => <Avatar key={name} name={name} size={20} />)}
+            </span>
+          ) : <span className="re-n">{r.users.length}</span>}
+        </button>
+      ))}
+    </div>
+  ) : null;
   // Messages one person sends in a row form a group: the name only on the first, avatar and tail only on the
   // last. A new day, the "new" line or a long pause starts a new group.
   const groupBreak =
@@ -1205,8 +1243,9 @@ function MessageListImpl({
         press={m.leaving ? undefined : pressProps(m)} />);
       return;
     }
-    if (m.sys === 'member-joined' || m.sys === 'member-left') {
-      items.push(<ServerMembershipMessage key={m.id} message={m} />);
+    if (isMembershipMessage(m)) {
+      items.push(<ServerMembershipMessage key={m.id} message={m}
+        press={m.leaving ? undefined : pressProps(m)} reactions={renderReactions(m)} />);
       return;
     }
     if (m.sys === 'server-welcome' && m.serverAuthor) {
@@ -1366,28 +1405,7 @@ function MessageListImpl({
           {!!docs.length && <FileList files={docs} selecting={!!selecting} />}
           {!!m.content && <div className="text">{withMentions(m.content, direct ? null : myTag, searchQuery)}</div>}
           {link && (!m.attachments?.length || invitePreviewPath(link)) && <LinkPreview url={link} />}
-          {!!m.reactions?.length && (
-            <div className="reactions">
-              {m.reactions.map((r) => (
-                <button
-                  key={r.e}
-                  type="button"
-                  className={'reaction' + (r.users.includes(me) ? ' on' : '')}
-                  title={r.users.join(', ')}
-                  disabled={!onReact}
-                  onPointerDown={(e) => !selecting && e.stopPropagation()}
-                  onClick={(e) => {
-                    if (selecting) return;
-                    e.stopPropagation();
-                    onReact?.(m, r.e);
-                  }}
-                >
-                  <span className="re-e">{r.e}</span>
-                  <span className="re-n">{r.users.length}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          {renderReactions(m)}
         </div>
       </div>,
     );
@@ -1422,13 +1440,18 @@ function MessageListImpl({
         mo.top = el.scrollTop;
         mo.t = now;
         const end = rest(el);
-        if (stick.current && below === 0 && !mo.touch && prevTop.current && el.scrollHeight > prevTop.current.h) {
-          el.scrollTop = end;
+        const previousEnd = bottomScrollTop.current;
+        const fromKeyboard = keyboardScrollTop.current !== null && Math.abs(el.scrollTop - keyboardScrollTop.current) <= 1;
+        // A scroll event can arrive before ResizeObserver when media grows after we scroll to the old end.
+        // Keep following that end unless the reader has actually scrolled up.
+        if (stick.current && below === 0 && !fromKeyboard && !easing(el) && previousEnd !== null &&
+          end > previousEnd + 1 && el.scrollTop >= previousEnd - 1) {
+          pinBottom(el);
         }
         const gap = end - el.scrollTop;
-        const fromKeyboard = keyboardScrollTop.current !== null && Math.abs(el.scrollTop - keyboardScrollTop.current) <= 1;
         keyboardScrollTop.current = null;
         if (!fromKeyboard) stick.current = centering.current !== room && gap < 80 && below === 0;
+        bottomScrollTop.current = stick.current ? end : null;
         setAway(gap > 240 || below > 0);
         if (stick.current) {
           setUnread(0);

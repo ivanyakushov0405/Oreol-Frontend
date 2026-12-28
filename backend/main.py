@@ -21,6 +21,7 @@ from backend.media.attachments import retry_media_deletions, router as attachmen
 from backend.media.link_previews import router as link_previews_router
 from backend.servers.channels import router as channels_router
 from backend.servers.invites import router as invites_router
+from backend.servers.moderation import router as moderation_router
 from backend.servers.routes import router as servers_router
 from backend.voice.routes import router as voice_router
 from backend.accounts.auth import SESSION_COOKIE, UPLOADS_DIR, same_origin
@@ -57,6 +58,7 @@ for router in (
     direct_router,
     servers_router,
     invites_router,
+    moderation_router,
     channels_router,
     link_previews_router,
 ):
@@ -99,7 +101,7 @@ def page_csp() -> str:
     csp = "; ".join(
         [
             "default-src 'self'",
-            "script-src 'self' blob: " + " ".join(hashes),  # blob: for the noise gate AudioWorklet
+            "script-src 'self' blob: 'wasm-unsafe-eval' " + " ".join(hashes),
             "worker-src 'self' blob:",
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
             "font-src 'self' data: https://fonts.gstatic.com",

@@ -7,9 +7,10 @@ import { paths } from '../../app/router';
 import { handleOf, serverBackground, type Server } from '../../shared/model';
 import { Avatar } from '../../shared/ui/Avatar';
 import { Dialog } from '../../shared/ui/Dialog';
+import { SearchField } from '../../shared/ui/SearchField';
 import { ServerInviteErrorCard, InviteServerCard, InviteServerSkeleton, hasInviteErrorCard, SERVER_GRADIENTS as gradients, type ServerInvitePreview } from './ServerCard';
 import { cachedInvitePreview, loadInvitePreview, reportInviteUnavailable } from './inviteLink';
-import { ServerSearchField, ServerSearchResults } from './ServerSearch';
+import { ServerSearchResults } from './ServerSearch';
 
 export function CreateServerDialog({ onClose, onCreated, allowSearch }: {
   onClose: () => void; onCreated: (server: Server) => void; allowSearch: boolean;
@@ -190,7 +191,7 @@ export function CreateServerDialog({ onClose, onCreated, allowSearch }: {
           </>}
         </div>
         {intro && allowSearch && finding && <div className="create-server-search">
-          <ServerSearchField value={serverQuery} onChange={setServerQuery} autoFocus />
+          <SearchField label={t('Поиск серверов по названию')} maxLength={48} value={serverQuery} onChange={setServerQuery} autoFocus />
           <ServerSearchResults query={serverQuery} onOpen={onClose} />
         </div>}
       </form>

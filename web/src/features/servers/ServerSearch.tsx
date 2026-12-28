@@ -13,19 +13,6 @@ type SearchServer = Pick<Server, 'id' | 'name' | 'short' | 'gradient' | 'avatar'
 };
 type SearchResult = { term: string; servers: SearchServer[]; error?: string };
 
-export function ServerSearchField({ value, onChange, autoFocus }: {
-  value: string; onChange: (value: string) => void; autoFocus?: boolean;
-}) {
-  const label = t('Поиск серверов по названию');
-  return <label className="direct-search">
-    <Icon name="search" size={17} />
-    <input type="search" aria-label={label} placeholder={label} maxLength={48} autoFocus={autoFocus}
-      value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => {
-        if (e.key === 'Enter') e.preventDefault();
-      }} />
-  </label>;
-}
-
 export function ServerSearchResults({ query, joinedServers, hasJoinedMatches, onOpen }: {
   query: string; joinedServers?: Server[]; hasJoinedMatches?: boolean; onOpen?: () => void;
 }) {

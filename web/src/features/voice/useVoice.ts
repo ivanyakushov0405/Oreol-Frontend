@@ -4,11 +4,13 @@ import { VideoPresets, ConnectionQuality, createLocalAudioTrack, DisconnectReaso
 import { getAudioPrefs, subscribeAudioPrefs } from '../../shared/audio/audioPrefs';
 import { playSound } from '../../shared/audio/sounds';
 import { createMicProcessor } from './micProcessor';
+import { createMicAudioContext, rancAvailable } from './rancMic';
 import { voiceNow } from './voiceNow';
 import { getPeerVolume, subscribePeerVolume } from './peerVolume';
 import { VOICE_CHANGED, VOICE_LOCAL } from '../chat/useChat';
 import { FLIP_EVENT, getFacing, setFacing } from './camFacing';
 import { serverText, t } from '../../shared/i18n';
+import { VOICE_MODERATED, type VoiceModeration } from '../../shared/model';
 
 export interface VoicePeer {
   identity: string;
@@ -20,6 +22,8 @@ export interface VoicePeer {
   camOn?: boolean;
   screenOn?: boolean;
   deafened: boolean;
+  serverMuted?: boolean;
+  serverDeafened?: boolean;
   mobile?: boolean;
 }
 
@@ -62,6 +66,12 @@ function readDeafened(p: Participant) {
   }
 }
 
+function serverMuted(p: Participant): boolean {
+  const permissions = p.permissions;
+  return !!permissions && (!permissions.canPublish || (permissions.canPublishSources.length > 0 &&
+    !permissions.canPublishSources.includes(Track.sourceToProto(Track.Source.Microphone))));
+}
+
 export const PING_MEDIUM = 200;
 export const PING_BAD = 400;
 function linkQuality(q: Quality, rtt: number | null): Quality {
@@ -77,7 +87,8 @@ function samePeers(a: VoicePeer[], b: VoicePeer[]) {
       const q = b[i];
       return (
         p.identity === q.identity && p.isLocal === q.isLocal && p.speaking === q.speaking && p.micMuted === q.micMuted &&
-        p.camera === q.camera && p.screen === q.screen && p.deafened === q.deafened && p.mobile === q.mobile
+        p.camera === q.camera && p.screen === q.screen && p.deafened === q.deafened && p.mobile === q.mobile &&
+        p.serverMuted === q.serverMuted && p.serverDeafened === q.serverDeafened
       );
     })
   );
@@ -99,6 +110,8 @@ function snapshot(room: Room, localDeafened: boolean, micStarting: boolean): Voi
       camera: cam && !cam.isMuted ? cam.track : undefined,
       screen: scr && !scr.isMuted ? scr.track : undefined,
       deafened: isLocal ? localDeafened : readDeafened(p),
+      serverMuted: serverMuted(p),
+      serverDeafened: p.permissions?.canSubscribe === false,
       mobile: isLocal ? IS_MOBILE_DEVICE : p.attributes?.device === 'mobile',
     };
   });
@@ -174,9 +187,10 @@ async function voiceStep<T>(operation: Promise<T>, signal: AbortSignal, timeout:
   }
 }
 
-export function useVoice(user: string) {
+export function useVoice(user: string, onMoved: (server: string, room: string) => void) {
   const roomRef = useRef<Room | null>(null);
   const joinAttempt = useRef(0);
+  const removedFrom = useRef<{ server: string; room: string; at: number } | null>(null);
   const connectingRequest = useRef<AbortController | null>(null);
   const pendingDisconnects = useRef(new Map<string, () => Promise<void>>());
   const explicitLeaves = useRef(new WeakMap<Room, Set<string>>());
@@ -282,7 +296,8 @@ export function useVoice(user: string) {
   const mobileMix = useRef<AudioContext | null>(null);
   const audioTracks = useRef(new Map<RemoteAudioTrack, string>());
   const applyGain = useCallback((track: RemoteAudioTrack, who: string) => {
-    const gain = deafRef.current ? 0 : getAudioPrefs().outputVolume * getPeerVolume(who);
+    const silent = deafRef.current || roomRef.current?.localParticipant.permissions?.canSubscribe === false;
+    const gain = silent ? 0 : getAudioPrefs().outputVolume * getPeerVolume(who);
     if (IS_MOBILE_DEVICE) {
       if (gain === 1 || gain === 0) {
         track.setVolume(gain);
@@ -386,6 +401,7 @@ export function useVoice(user: string) {
   }, []);
 
   const join = useCallback(async (serverId: string, channelRoom: string, resumeFrom?: number) => {
+    removedFrom.current = null;
     const prev = roomRef.current;
     if (serverRef.current === serverId && channelRef.current === channelRoom) return;
     const attempt = ++joinAttempt.current;
@@ -507,6 +523,16 @@ export function useVoice(user: string) {
           RoomEvent.ParticipantMetadataChanged,
         ] as const;
         events.forEach((ev) => room.on(ev, refresh));
+        room.on(RoomEvent.ParticipantPermissionsChanged, (_previous, participant) => {
+          if (participant === room.localParticipant) {
+            if (serverMuted(participant)) {
+              micStartingRef.current = false;
+              void room.localParticipant.setMicrophoneEnabled(false).catch(() => undefined);
+            }
+            applyGains();
+          }
+          refresh();
+        });
         // Peer join/leave sounds. A peer reloading means the same identity reconnects
         // (leave and join almost at once); such pairs stay silent.
         const leaveTimers = new Map<string, number>();
@@ -590,6 +616,9 @@ export function useVoice(user: string) {
         });
         room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
           if (roomRef.current !== room || !established) return;
+          if (reason === DisconnectReason.PARTICIPANT_REMOVED) {
+            removedFrom.current = { server: serverId, room: channelRoom, at: Date.now() };
+          }
           // Closing or reloading the tab is CLIENT_INITIATED: keep the record to rejoin voice.
           // Kicked by the server or the connection did not recover: forget it.
           if (reason !== DisconnectReason.CLIENT_INITIATED) saveVoice(null);
@@ -631,7 +660,7 @@ export function useVoice(user: string) {
         // On mobile the microphone is only opened by the microphone button.
         if (!IS_MOBILE_DEVICE) void (async () => {
           try {
-            if (micWantedRef.current) await room.localParticipant.setMicrophoneEnabled(true, micOptions());
+            if (micWantedRef.current && !serverMuted(room.localParticipant)) await room.localParticipant.setMicrophoneEnabled(true, micOptions());
             if (roomRef.current !== room) return;
             if (!micWantedRef.current && room.localParticipant.isMicrophoneEnabled) await room.localParticipant.setMicrophoneEnabled(false);
           } catch {
@@ -702,6 +731,7 @@ export function useVoice(user: string) {
   }, [state, server, channel, startedAt]);
 
   const leave = useCallback(() => {
+    removedFrom.current = null;
     ++joinAttempt.current;
     connectingRequest.current?.abort();
     setConnectingPhase(null);
@@ -743,8 +773,28 @@ export function useVoice(user: string) {
     releaseRoom(room, key, LEAVE_SOUND_MS);
   }, [releaseRoom]);
 
+  useEffect(() => {
+    const moderated = (event: Event) => {
+      const { serverId, source, destination } = (event as CustomEvent<VoiceModeration>).detail;
+      const removed = removedFrom.current;
+      const activeHere = serverRef.current === serverId && channelRef.current === source;
+      const justRemoved = removed?.server === serverId && removed.room === source && Date.now() - removed.at < 15_000;
+      if (destination && (activeHere || justRemoved)) {
+        onMoved(serverId, destination);
+        void join(serverId, destination);
+      }
+      else if (!destination && activeHere) leave();
+    };
+    window.addEventListener(VOICE_MODERATED, moderated);
+    return () => window.removeEventListener(VOICE_MODERATED, moderated);
+  }, [join, leave, onMoved]);
+
   const toggleMic = useCallback(async () => {
     const room = roomRef.current;
+    if (room && serverMuted(room.localParticipant)) {
+      setError(t('Микрофон отключён владельцем сервера'));
+      return;
+    }
     if (!room || room.state !== 'connected' || micStartingRef.current) {
       if (IS_MOBILE_DEVICE) return;
       const next = !micWantedRef.current;
@@ -809,6 +859,10 @@ export function useVoice(user: string) {
   }, [refresh]);
 
   const toggleDeafen = useCallback(async () => {
+    if (roomRef.current?.localParticipant.permissions?.canSubscribe === false) {
+      setError(t('Звук отключён владельцем сервера'));
+      return;
+    }
     const next = !deafRef.current;
     deafRef.current = next;
     setDeafened(next);
@@ -1005,7 +1059,8 @@ export function useVoice(user: string) {
       const track = roomRef.current?.localParticipant.getTrackPublication(Track.Source.Microphone)?.track as LocalAudioTrack | undefined;
       if (!track || busy) return;
       const prefs = getAudioPrefs();
-      const needsProcessor = !IS_MOBILE_DEVICE || !prefs.autoSensitivity || prefs.inputVolume !== 1;
+      const needsProcessor = (rancAvailable && prefs.rancNoiseSuppression)
+        || !IS_MOBILE_DEVICE || !prefs.autoSensitivity || prefs.inputVolume !== 1;
       if (needsProcessor === Boolean(track.getProcessor())) return;
       busy = true;
       try {
@@ -1013,7 +1068,7 @@ export function useVoice(user: string) {
           await track.stopProcessor();
           return;
         }
-        ac ??= new AudioContext();
+        ac ??= createMicAudioContext();
         await track.setAudioContext(ac);
         await track.setProcessor(createMicProcessor());
       } catch (e) {
@@ -1027,9 +1082,13 @@ export function useVoice(user: string) {
       if (!document.hidden && ac && ac.state !== 'running') void ac.resume().catch(() => undefined);
     };
     document.addEventListener('visibilitychange', resume);
+    document.addEventListener('click', resume, true);
+    document.addEventListener('keydown', resume, true);
     const id = window.setInterval(() => void ensure(), 500);
     return () => {
       document.removeEventListener('visibilitychange', resume);
+      document.removeEventListener('click', resume, true);
+      document.removeEventListener('keydown', resume, true);
       window.clearInterval(id);
       void ac?.close();
     };
@@ -1059,10 +1118,10 @@ export function useVoice(user: string) {
     error,
     clearError: () => setError(null),
     startedAt,
-    micOn: local ? !local.micMuted : !IS_MOBILE_DEVICE && micWanted,
+    micOn: local ? !local.micMuted && !local.serverMuted : !IS_MOBILE_DEVICE && micWanted,
     cameraOn: Boolean(local?.camera),
     screenOn: Boolean(local?.screen),
-    deafened,
+    deafened: deafened || !!local?.serverDeafened,
     rtt,
     join,
     leave,
@@ -1077,7 +1136,7 @@ export function useVoice(user: string) {
 
 export type VoiceApi = ReturnType<typeof useVoice>;
 
-export type RosterEntry = { identity: string; isMuted: boolean; deafened?: boolean; camera?: boolean; screen?: boolean; mobile?: boolean; startedAt?: number | null };
+export type RosterEntry = { identity: string; isMuted: boolean; deafened?: boolean; serverMuted?: boolean; serverDeafened?: boolean; camera?: boolean; screen?: boolean; mobile?: boolean; startedAt?: number | null };
 /** Who is in each voice channel of a server, by the channel's room. */
 export type Roster = Record<string, RosterEntry[]>;
 const NO_ROSTER: Roster = {};

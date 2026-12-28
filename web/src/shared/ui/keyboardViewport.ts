@@ -2,7 +2,7 @@ import { stopNativeMomentum } from '../scroll';
 
 const EDITABLE = 'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type]), input:is([type="text"], [type="search"], [type="email"], [type="password"], [type="tel"], [type="url"], [type="number"])';
 const CHAT_EDITOR = '.chat .composer';
-const VIEWPORT_SETTLE_MS = 110;
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 export const CHAT_VIEWPORT_RESIZE = 'oreol:chat-viewport-resize';
 
 export function bindKeyboardViewport() {
@@ -16,17 +16,11 @@ export function bindKeyboardViewport() {
   let chatScroll: HTMLElement | null = null;
   let layoutHeight = window.innerHeight;
   let layoutWidth = window.innerWidth;
-  let appliedChatBottom: number | undefined;
-  let pendingBottom: { value: number; since: number } | null = null;
-  let settleTimer = 0;
+  let motions: Animation[] = [];
 
-  const resetPendingBottom = () => {
-    pendingBottom = null;
-    window.clearTimeout(settleTimer);
-  };
-
-  const resetPageScroll = () => {
-    if (touch.matches && chatKeyboard && (window.scrollY || window.scrollX)) window.scrollTo(0, 0);
+  const stopMotion = () => {
+    for (const motion of motions) motion.cancel();
+    motions = [];
   };
 
   const prepareChatFocus = (field: Element | null) => {
@@ -35,91 +29,9 @@ export function bindKeyboardViewport() {
     chatKeyboard = true;
     chatScroll = field.closest('.chat')?.querySelector<HTMLElement>(':scope > .chat-scroll') ?? null;
     if (chatScroll) stopNativeMomentum(chatScroll);
-    resetPageScroll();
   };
 
-  const writeViewport = (height: number | null, offset = 0) => {
-    const open = height !== null;
-    const size = open ? `${Math.round(height)}px` : '';
-    const top = open ? `${Math.round(offset)}px` : '';
-    const dialog = open && (keyboardDialog?.isConnected ?? false);
-    if (root.style.getPropertyValue('--keyboard-height') === size && root.style.getPropertyValue('--keyboard-top') === top &&
-      root.hasAttribute('data-keyboard') === open && root.hasAttribute('data-keyboard-dialog') === dialog) return;
-
-    const scroll = chatScroll?.isConnected ? chatScroll : null;
-    const listHeight = scroll?.clientHeight;
-    const gap = scroll ? Math.max(0, scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop) : 0;
-    root.style.setProperty('--keyboard-height', size);
-    root.style.setProperty('--keyboard-top', top);
-    root.toggleAttribute('data-keyboard', open);
-    root.toggleAttribute('data-keyboard-dialog', dialog);
-    if (scroll && scroll.clientHeight !== listHeight) {
-      scroll.dispatchEvent(new CustomEvent<number>(CHAT_VIEWPORT_RESIZE, { detail: gap }));
-    }
-  };
-
-  const update = () => {
-    frame = 0;
-    const field = document.activeElement;
-    const editing = field instanceof HTMLElement && field.matches(EDITABLE);
-    if (editing) chatKeyboard = touch.matches && !!field.closest(CHAT_EDITOR);
-    if (window.innerWidth !== layoutWidth) {
-      layoutWidth = window.innerWidth;
-      layoutHeight = window.innerHeight;
-      appliedChatBottom = undefined;
-      resetPendingBottom();
-    }
-    if (chatKeyboard) resetPageScroll();
-    const baseline = chatKeyboard && editing ? Math.max(layoutHeight, window.innerHeight) : window.innerHeight;
-    const offset = viewport.offsetTop;
-    // Safari can pan on focus before the keyboard starts taking up space.
-    // Keep the chat rooted at the layout top and size it to the visible bottom edge.
-    const bottom = viewport.height + Math.max(0, offset);
-    const keyboard = touch.matches && viewport.scale === 1 &&
-      baseline - (chatKeyboard ? bottom : viewport.height) > 80 && (editing || root.hasAttribute('data-keyboard'));
-
-    if (!keyboard) {
-      if (!editing) {
-        layoutHeight = window.innerHeight;
-        chatKeyboard = false;
-      }
-      appliedChatBottom = undefined;
-      resetPendingBottom();
-      keyboardDialog = null;
-      writeViewport(null);
-      if (!editing) chatScroll = null;
-      return;
-    }
-
-    if (editing) keyboardDialog = field.closest('.dialog, .profile-form-dialog');
-    if (chatKeyboard) {
-      // Wait out sharp, transient changes to the keyboard edge itself.
-      const contraction = appliedChatBottom === undefined ? bottom < baseline * .5 : bottom < appliedChatBottom - 64;
-      if (contraction) {
-        const now = performance.now();
-        if (!pendingBottom || Math.abs(pendingBottom.value - bottom) > 2) pendingBottom = { value: bottom, since: now };
-        const remaining = VIEWPORT_SETTLE_MS - (now - pendingBottom.since);
-        if (remaining > 0) {
-          window.clearTimeout(settleTimer);
-          settleTimer = window.setTimeout(schedule, remaining);
-          if (appliedChatBottom === undefined) return;
-        } else {
-          resetPendingBottom();
-          appliedChatBottom = bottom;
-        }
-      } else {
-        resetPendingBottom();
-        appliedChatBottom = bottom;
-      }
-      writeViewport(appliedChatBottom, 0);
-    } else {
-      appliedChatBottom = undefined;
-      resetPendingBottom();
-      writeViewport(viewport.height, offset);
-    }
-    // The composer is already docked to the viewport. Scrolling its ancestors fights Safari's focus handling.
-    if (!editing || chatKeyboard) return;
-
+  const revealField = (field: HTMLElement) => {
     for (let parent = field.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       if (parent.scrollHeight <= parent.clientHeight || !/auto|scroll/.test(getComputedStyle(parent).overflowY)) continue;
       const bounds = parent.getBoundingClientRect();
@@ -131,19 +43,108 @@ export function bindKeyboardViewport() {
       else if (rect.bottom > bottom) parent.scrollTop += Math.min(rect.top - top, rect.bottom - bottom);
     }
   };
+
+  const writeViewport = (height: number | null, offset = 0, field?: HTMLElement) => {
+    const open = height !== null;
+    const size = open ? `${Math.round(height)}px` : '';
+    const top = open ? `${Math.round(offset)}px` : '';
+    const dialog = open && (keyboardDialog?.isConnected ?? false);
+    const wasOpen = root.hasAttribute('data-keyboard');
+    const resized = root.style.getPropertyValue('--keyboard-height') !== size ||
+      wasOpen !== open || root.hasAttribute('data-keyboard-dialog') !== dialog;
+    const oldTop = root.style.getPropertyValue('--keyboard-top');
+    if (!resized && oldTop === top) {
+      if (field) revealField(field);
+      return;
+    }
+
+    const scroll = chatKeyboard && chatScroll?.isConnected ? chatScroll : null;
+    const composer = scroll?.parentElement?.querySelector<HTMLElement>(':scope > form.composer');
+    const moving = open !== wasOpen ? keyboardDialog ?? composer : null;
+    const oldOffset = parseFloat(oldTop) || 0;
+    const before = moving ? moving.getBoundingClientRect().top - oldOffset : 0;
+    if (resized) stopMotion();
+    const listHeight = scroll?.clientHeight;
+    const gap = scroll ? Math.max(0, scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop) : 0;
+    root.style.setProperty('--keyboard-height', size);
+    root.style.setProperty('--keyboard-top', top);
+    root.toggleAttribute('data-keyboard', open);
+    root.toggleAttribute('data-keyboard-dialog', dialog);
+    if (scroll && scroll.clientHeight !== listHeight) {
+      scroll.dispatchEvent(new CustomEvent<number>(CHAT_VIEWPORT_RESIZE, { detail: gap }));
+    }
+
+    if (field) revealField(field);
+    // Follow continuous viewport events directly. WebKit can deliver the whole step at once.
+    if (!moving) return;
+    const delta = before - (moving.getBoundingClientRect().top - offset);
+    if (Math.abs(delta) < 48) return;
+    const targets = [moving];
+    if (scroll && composer) {
+      targets.push(scroll);
+      const down = scroll.parentElement?.querySelector('.to-bottom');
+      if (down) targets.push(down);
+    }
+    motions = targets.map((target) => target.animate(
+      [{ translate: `0 ${delta}px` }, { translate: '0 0' }],
+      { duration: open ? 160 : 240, easing: 'cubic-bezier(.2, .8, .2, 1)' },
+    ));
+    const first = motions[0];
+    first.onfinish = () => {
+      if (motions[0] === first) motions = [];
+    };
+  };
+
+  const update = () => {
+    frame = 0;
+    const field = document.activeElement;
+    const editing = field instanceof HTMLElement && field.matches(EDITABLE);
+    if (window.innerWidth !== layoutWidth) {
+      layoutWidth = window.innerWidth;
+      layoutHeight = window.innerHeight;
+    }
+    const baseline = chatKeyboard && editing ? Math.max(layoutHeight, window.innerHeight) : window.innerHeight;
+    // On iOS blur precedes the final viewport resize. Start returning immediately.
+    const active = editing || (!IOS && root.hasAttribute('data-keyboard'));
+    const keyboard = touch.matches && viewport.scale === 1 && active && baseline - viewport.height > 80;
+    if (!keyboard) {
+      writeViewport(null);
+      keyboardDialog = null;
+      if (!editing) {
+        layoutHeight = window.innerHeight;
+        chatKeyboard = false;
+        chatScroll = null;
+      }
+      return;
+    }
+
+    if (editing) {
+      chatKeyboard = !!field.closest(CHAT_EDITOR);
+      keyboardDialog = field.closest('.dialog, .profile-form-dialog');
+    }
+    writeViewport(viewport.height, Math.max(0, viewport.offsetTop), editing && !chatKeyboard ? field : undefined);
+  };
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(update);
   };
   viewport.addEventListener('resize', schedule);
   viewport.addEventListener('scroll', schedule);
   window.addEventListener('resize', schedule);
-  window.addEventListener('scroll', resetPageScroll, { passive: true });
   document.addEventListener('pointerdown', (event) => {
     const field = event.target as Element | null;
     if (field !== document.activeElement) prepareChatFocus(field);
   }, true);
   document.addEventListener('focusin', (event) => {
-    prepareChatFocus(event.target as Element | null);
+    const field = event.target;
+    if (!(field instanceof HTMLElement)) return;
+    prepareChatFocus(field);
+    // Keep WebKit from panning the page to reveal a field we dock ourselves.
+    if (IOS && touch.matches && field.style.opacity !== '0' && !root.hasAttribute('data-keyboard') && field.matches(EDITABLE) &&
+      field.closest(`${CHAT_EDITOR}, .dialog, .profile-form-dialog`)) {
+      const opacity = field.style.opacity;
+      field.style.opacity = '0';
+      requestAnimationFrame(() => { field.style.opacity = opacity; });
+    }
     schedule();
   });
   document.addEventListener('focusout', schedule);

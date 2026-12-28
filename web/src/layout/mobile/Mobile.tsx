@@ -5,8 +5,9 @@ import { lsGet, lsSet, type AppState } from '../../app/useAppState';
 import { STATUS_ITEMS } from '../../features/account/AccountMenu';
 import { presenceLine } from '../../features/account/status';
 import { ChatBody, PinnedButton } from '../../features/chat/ChatBody';
+import { useMessageTimeoutNotice } from '../../features/chat/messageTimeout';
 import { ChatInfo, openChatSearch, useChatSearchActive } from '../../features/chat/ChatInfo';
-import { setMuted, useMuted, useMutedRooms } from '../../features/notifications/mute';
+import { serverMuteKey, setMuted, useMuted, useMutedRooms } from '../../features/notifications/mute';
 import { TypingLine } from '../../features/chat/TypingLine';
 import { MENTION_EVENT } from '../../features/chat/mentions';
 import { chatUnread, serverUnreadCount, UnreadBadge } from '../../features/chat/unread';
@@ -326,7 +327,8 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
   }, []);
   const online = app.membersOnline;
   const mutedRooms = useMutedRooms();
-  const serverUnread = app.servers.reduce((count, server) => count + serverUnreadCount(app, server, mutedRooms), 0);
+  const unmutedServers = app.servers.filter((server) => !mutedRooms.has(serverMuteKey(server.id)));
+  const serverUnread = unmutedServers.reduce((count, server) => count + serverUnreadCount(app, server, mutedRooms), 0);
   const serverRosters = useVoiceServerRosters(app.servers.map((server) => server.id));
   const serverVoiceCount = app.servers.reduce((count, server) => count + voiceBadgeCount(server.id, serverRosters[server.id], app.name, app.voice), 0);
   const [leaving, setLeaving] = useState<string | null>(null);
@@ -625,6 +627,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
     setWidgetRoom(undefined);
   });
   if (widgetRoom) path = widgetPath;
+  useMessageTimeoutNotice(app, path.startsWith('/servers/') ? sid : undefined);
   const finishDirectEntry = useCallback((animated = false) => {
     if (location.pathname !== paths.chats()) markForward();
     if (animated && !settledRef.current) initialCover.current = true;
@@ -922,7 +925,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
                 {serverVoiceCount > 0 && <span className="voice-badge" aria-label={t('В голосовых каналах: {0}', { 0: serverVoiceCount })}>
                   <Icon name="mic" size={12} />{serverVoiceCount}
                 </span>}
-                <UnreadBadge n={serverUnread} rooms={app.servers.flatMap((server) => server.channels.map((channel) => channel.room))} />
+                <UnreadBadge n={serverUnread} rooms={unmutedServers.flatMap((server) => server.channels.map((channel) => channel.room))} />
               </span>}
             </span>
             {item.id === 'servers' ? <ServerTabSwap open={serverChannelsOpen} /> : item.label}
@@ -1260,7 +1263,7 @@ export function Mobile({ app, onCreateServer }: { app: AppState; onCreateServer:
       )}
 
       {settings && (
-        <div className={'m-settings' + (settings === 'appearance' ? ' m-appearance' : '') + (accountOverCall ? ' account-over-call' : '') + belowVoice + slide('settings')}
+        <div className={'m-settings' + (settings === 'appearance' ? ' m-appearance' : settings === 'notifications' ? ' m-notifications' : '') + (accountOverCall ? ' account-over-call' : '') + belowVoice + slide('settings')}
           data-account-edit={settings === 'account-edit' || undefined}>
           <Head title={userSectionTitle(settings)} fromTitle={settingsHome ? t('Настройки') : undefined} onBack={() => close('settings', () => setSettings(null))} />
           <SpringScroll className="settings-body" style={{ overflowY: 'auto' }}>

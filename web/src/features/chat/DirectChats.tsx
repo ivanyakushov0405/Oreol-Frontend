@@ -18,9 +18,11 @@ import { handleOf, previewText } from '../../shared/model';
 import { dateFormat, serverText, t } from '../../shared/i18n';
 import { Avatar, Banner } from '../../shared/ui/Avatar';
 import { Select } from '../../shared/ui/Select';
+import { SearchField } from '../../shared/ui/SearchField';
 import { useScrollEdgeFade } from '../../shared/ui/useScrollEdgeFade';
 import { ChatBody, ChatModal } from './ChatBody';
 import { DIRECT_CHAT_CHANGED, NEW_MESSAGE, UNREAD_CHANGED, TYPING_TTL, VOICE_LOCAL, forgetDirectHistory, useChat, type NewMessage } from './useChat';
+import { SERVER_MEMBERSHIPS, SERVER_REMOVED, SERVER_TIMEOUT, VOICE_MODERATED } from '../../shared/model';
 import { presenceLine } from '../account/status';
 import { DisplayName, ProfileNames } from '../members/Nick';
 import { MemberRow } from '../members/MemberRow';
@@ -268,6 +270,13 @@ export function DirectChatsProvider({ children, app, mobile }: { children: React
         if (stopped || socket !== ws) return;
         window.clearTimeout(probe);
         const event = JSON.parse(data);
+        if (event.type === 'server-memberships' || event.type === 'server-removed' || event.type === 'server-timeout' ||
+          event.type === 'voice-move' || event.type === 'voice-disconnect') {
+          const type = event.type === 'server-memberships' ? SERVER_MEMBERSHIPS : event.type === 'server-removed' ? SERVER_REMOVED
+            : event.type === 'server-timeout' ? SERVER_TIMEOUT : VOICE_MODERATED;
+          window.dispatchEvent(new CustomEvent(type, { detail: event }));
+          return;
+        }
         if (event.type === 'pong') return;
         if (event.type === 'presence') {
           setPresence(event.statuses);
@@ -481,11 +490,7 @@ export function DirectChatList({ app, mobile, onSelectRoom, picker, scrollRef }:
         </div>
         <DirectSectionHead title={t('Личные сообщения')} addLabel={t('Новый личный чат')} onAdd={() => setChoosing('new')} />
       </>}
-      <label className="direct-search">
-        <Icon name="search" size={17} />
-        <input type="search" aria-label={t('Поиск по чатам')} placeholder={t('Поиск по чатам')}
-          value={query} onChange={(event) => setQuery(event.target.value)} />
-      </label>
+      <SearchField label={t('Поиск по чатам')} value={query} onChange={setQuery} />
       {!searchOverList && listStatus}
       {picker && !error && !loading && !!filter && chats.length > 0 && !visible.length && <div className="empty-state">{t('Чаты не найдены')}</div>}
       <div className="direct-list" ref={listRef}>

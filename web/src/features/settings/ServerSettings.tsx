@@ -9,6 +9,7 @@ import { HoldButton } from '../../shared/ui/HoldButton';
 import { ImageFramingFields } from '../../shared/ui/ImageFramingFields';
 import { ServerInvites } from '../servers/ServerInvites';
 import { DisplayName } from '../members/Nick';
+import { ModerationDialog, ServerBans } from '../members/Moderation';
 import { currentServerPresence, ServerCard, ServerCardImages } from '../servers/ServerCard';
 import { ChannelsSettings } from './ChannelsSettings';
 import { RolesEditor } from './RolesEditor';
@@ -19,6 +20,7 @@ import { t } from '../../shared/i18n';
 
 export function ServerSettingsBody({ app, section, onSection }: { app: AppState; section: ServerSection; onSection: (value: ServerSection) => void }) {
   const canEdit = app.server.ownerId === app.me.id;
+  const [moderate, setModerate] = useState<{ username: string; serverId: string } | null>(null);
   switch (canOpenServerSection(section, app.server, app.me.id) ? section : 'overview') {
     case 'overview-edit':
       return <div className="server-overview"><ServerOverviewFields key={app.server.id} server={app.server} onDone={() => onSection('overview')} /></div>;
@@ -39,8 +41,14 @@ export function ServerSettingsBody({ app, section, onSection }: { app: AppState;
                 {m.username === app.name ? t(' (вы)') : ''}
               </span>
               <span>{handleOf(m.username)}</span>
+              {canEdit && m.username !== app.name && <button type="button" className="round" title={t('Модерация')}
+                aria-label={t('Модерация: {0}', { 0: m.displayName || m.username })}
+                onClick={() => setModerate({ username: m.username, serverId: app.server.id })}>
+                <Icon name="shield" size={18} />
+              </button>}
             </div>
           ))}
+          {moderate?.serverId === app.server.id && <ModerationDialog app={app} username={moderate.username} onClose={() => setModerate(null)} />}
         </div>
       );
     case 'channels':
@@ -50,7 +58,7 @@ export function ServerSettingsBody({ app, section, onSection }: { app: AppState;
     case 'audit':
       return <Soon title={t('Журнал аудита')} />;
     case 'moderation':
-      return <Soon title={t('Модерация')} />;
+      return <ServerBans key={app.server.id} app={app} />;
   }
 }
 
